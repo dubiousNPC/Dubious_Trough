@@ -80,11 +80,17 @@ What it deliberately does *not* do:
 | Input | While unmounted | While mounted |
 |---|---|---|
 | **Activate** (your bound key) | Mount the creature you're looking at | Dismount |
-| **W / S** | — | Forward / reverse |
-| **A / D** | — | Steer left / right |
-| **Shift** | — | Gallop (held with W) |
+| **Move forward / back** (W / S) | — | Forward / reverse |
+| **Move left / right** (A / D) | — | Steer left / right |
+| **Run** (Shift) | — | Gallop; with **Always run** on, the other way round |
+| **Auto move** (Q) | — | The mount keeps going forward; again, or forward/back, stops it |
+| **Always run** (Caps Lock) | — | Toggles the pace, as on foot |
+| **Sneak / Run** on a flier | — | Climb / dive (p37z's mapping; "inverted" in settings swaps them) |
 | **Jump** (your bound key, E by default) | — | Jump (ground mounts only) |
 | **X** | — | Dismount |
+
+Movement is read from OpenMW's input actions (2026-11-15), not from the W/A/S/D
+keys, so rebound movement keys work while riding.
 
 Activate and Jump are read through OpenMW's trigger system, so they follow
 whatever you have those actions bound to. (Jump used to be the literal Space
@@ -267,6 +273,25 @@ where the message belongs anyway, and the global keeps the code-level list as
 the author's backstop. Shipping the whole set along with every mount request
 would put one policy in two places and leave them to drift.
 
+### The whitelist, YAML lists, sizes and Free ride (2026-11-15)
+
+- **"Always ride these creatures"** (Riding settings): record IDs that can
+  always be mounted: a biped or weapon carrier, a size you switched off, an
+  aggressive creature with Free ride off. The blacklist still wins.
+- **YAML**: every file in `scripts/WhyWalk/config/` adds to
+  `blacklisted_creatures` / `whitelisted_creatures` (Bor's Drop-in Utils
+  `yamlFolderParser`, vendored to `scripts/WhyWalk/utils/`). Another mod ships
+  its own file there instead of editing yours.
+- **"Rideable sizes"**: tiny, small, medium, large, huge (Drop-in Utils
+  `multiCheckbox`, vendored and registered as `whywalk_multiCheckbox_V1`).
+- **"Free ride"** off: a creature that would attack you from where you
+  mount it refuses (Morrowind's own Fight test: Fight + iFightDistanceBase -
+  fFightDistanceMultiplier x distance >= 100). Vanilla guar and scrib still
+  carry you; wolves, netches, kagouti, alit and cliff racers do not.
+- The player's blacklist was never read before this: a table setting read
+  with `get()` in a local script is userdata, and the `type() == "table"`
+  check returned an empty list every time. It is read with `getCopy` now.
+
 ### Placeholders
 
 Group names outside horse and guar are **placeholders**. So are the three
@@ -295,14 +320,13 @@ the fallback covers them; `--strict` makes them a failure.
 
 ## Free ride
 
-Mount **any** creature with no script added to it and no ESP edit.
+Mount **any** creature, with no ESP edit (`TUNING.freeRideEnabled`, range
+`TUNING.freeRideRange`, 400 units). Blacklisted creatures are still excluded.
 
-There is no steering — the creature keeps its own AI and you ride along. That
-is the point. No control bridge, no mount script, no movement integration, so
-it's by far the lowest-impact mode in the mod.
-
-Enabled by default (`TUNING.freeRideEnabled`), range `TUNING.freeRideRange`
-(400 units). Blacklisted creatures are still excluded.
+**Every creature is steered now (2026-11-15).** An untyped creature used to
+keep its own AI and ignore W, AutoMove and Run, and a cliff racer flew off
+with you. It now takes the mount controller with the default profile, fliers
+included. The "Free ride" SETTING is about aggressive creatures (above).
 
 ---
 
@@ -402,7 +426,29 @@ path, not to nothing.
 
 **Levitation** (`TUNING.useLevitation`) suppresses rider gravity so it stops
 dragging you down between placements. It does **not** move anything; it removes
-a force that fights the placement. Recorded in the save and undone on load.
+a force that fights the placement. Magnitude 1, the minimum (measured while
+riding: 1). Recorded in the save and undone on load.
+
+### Where the rider sits (2026-11-15)
+
+- **Along the back:** when you mount, the back is sampled nose to tail with
+  13 rendering rays (cast together, one frame) and the seat goes where it is
+  high and level in the middle 60% of the body
+  (`whywalk_shared.saddlePointFromSamples`). The old three rays at a fixed
+  -10 put the rider wherever the origin was: a guar's haunches, a bear's rump.
+- **Height:** the back there, plus the pose's seat lift (the clips put the
+  pelvis 9 above the origin when straddling, 6 when sitting).
+- **In motion:** one ray under the rider every 0.12 s while riding; the seat
+  follows the back's AVERAGE height (about a second), eased, capped at 40.
+  Chasing the bob frame by frame would lag it.
+- **Stalls:** a small creature asked to walk that does not move has the rider
+  in its way; the seat moves back 8 at a time, up to 32.
+- **Size categories:** tiny < 45, small < 75, medium < 130, large < 250, huge,
+  by that back height. Each has a seat height, forward offset and pose (horse
+  straddle, guar straddle, sit) in "Size categories". Guar and horse riding
+  mods' own creatures keep their own poses.
+- **Fallbacks** when nothing is measured: `MEASURED_BACKS` (20 vanilla
+  creatures, measured), the type profile, the compiled table, the box.
 
 ---
 

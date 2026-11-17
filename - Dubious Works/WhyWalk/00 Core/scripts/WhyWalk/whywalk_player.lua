@@ -77,8 +77,62 @@ I.Settings.registerGroup {
             default     = {},
             argument    = { lower = true },
         },
+        {
+            key         = "WHITELIST_IDS",
+            name        = "riding_whitelist_name",
+            description = "riding_whitelist_description",
+            renderer    = "whywalk_textSet_V1",
+            default     = {},
+            argument    = { lower = true },
+        },
+        {
+            key         = "FREE_RIDE",
+            name        = "riding_freeride_name",
+            description = "riding_freeride_description",
+            renderer    = "checkbox",
+            default     = true,
+        },
+        {
+            key         = "CATEGORIES",
+            name        = "riding_categories_name",
+            description = "riding_categories_description",
+            renderer    = "whywalk_multiCheckbox_V1",
+            default     = { size_tiny = true, size_small = true, size_medium = true, size_large = true, size_huge = true },
+            argument    = { l10n = L10N_CONTEXT, keys = { "size_tiny", "size_small", "size_medium", "size_large", "size_huge" } },
+        },
+        {
+            key         = "FLY_KEYS",
+            name        = "riding_flykeys_name",
+            description = "riding_flykeys_description",
+            renderer    = "select",
+            default     = "p37z",
+            argument    = { l10n = L10N_CONTEXT, items = { "p37z", "inverted" } },
+        },
     },
 }
+
+-- SIZE CATEGORIES: per-category seat offsets and rider animation set.
+local SIZES_GROUP = "SettingsWhyWalkSizes"
+do
+    local list = {}
+    for _, c in ipairs(shared.SIZE_CATEGORIES) do
+        list[#list + 1] = { key = "SIZE_" .. c.key .. "_UP", name = "size_" .. c.key .. "_up_name",
+            description = "size_up_description", renderer = "number", default = c.up,
+            argument = { integer = true, min = -200, max = 200 } }
+        list[#list + 1] = { key = "SIZE_" .. c.key .. "_FWD", name = "size_" .. c.key .. "_fwd_name",
+            description = "size_fwd_description", renderer = "number", default = c.forward,
+            argument = { integer = true, min = -300, max = 300 } }
+        list[#list + 1] = { key = "SIZE_" .. c.key .. "_ANIM", name = "size_" .. c.key .. "_anim_name",
+            description = "size_anim_description", renderer = "select", default = c.anim,
+            argument = { l10n = L10N_CONTEXT, items = shared.ANIM_SET_NAMES } }
+    end
+    I.Settings.registerGroup {
+        key = SIZES_GROUP, page = SETTINGS_PAGE, l10n = L10N_CONTEXT,
+        name = "sizes_group_name", description = "sizes_group_description",
+        permanentStorage = true, order = 0, settings = list,
+    }
+end
+local sizeSettings = storage.playerSection(SIZES_GROUP)
 
 local ridingSettings = storage.playerSection(SETTINGS_GROUP)
 
@@ -86,10 +140,66 @@ local function allowInteriors()
     return ridingSettings:get("ALLOW_INTERIORS") == true
 end
 
-local function blacklistedIds()
-    local set = ridingSettings:get("BLACKLIST_IDS")
-    if type(set) ~= "table" then return {} end
+-- getCopy, not get: a table setting read in a local script comes back as
+-- USERDATA from get(), so the old `type(set) ~= "table"` test was always true
+-- and the player's blacklist was silently empty (suite rule, see the DED
+-- review: never type(section:get(k)) == 'table').
+local function idSet(key)
+    local ok, set = pcall(function() return ridingSettings:getCopy(key) end)
+    if not ok or type(set) ~= "table" then return {} end
     return set
+end
+local function blacklistedIds() return idSet("BLACKLIST_IDS") end
+
+-- Lists shipped as YAML (scripts/WhyWalk/config/*.yaml), merged across every
+-- file so other mods can add their own. Read once.
+local yamlLists = nil
+local function configLists()
+    if yamlLists then return yamlLists end
+    yamlLists = { black = {}, white = {} }
+    local ok, parser = pcall(require, 'scripts.WhyWalk.utils.yamlFolderParser')
+    if ok and parser then
+        local cfg = parser.new("scripts/WhyWalk/config/", { logTag = "[WhyWalk]", silent = true })
+        local okLoad = pcall(function() cfg:load() end)
+        if okLoad then
+            yamlLists.black = cfg:getSet("blacklisted_creatures")
+            yamlLists.white = cfg:getSet("whitelisted_creatures")
+        end
+    end
+    return yamlLists
+end
+
+local function isWhitelisted(id)
+    if not id then return false end
+    id = id:lower()
+    return idSet("WHITELIST_IDS")[id] == true or configLists().white[id] == true
+end
+
+local function isPlayerBlacklisted(id)
+    if not id then return false end
+    id = id:lower()
+    return blacklistedIds()[id] == true or configLists().black[id] == true
+end
+
+local function freeRide()
+    return ridingSettings:get("FREE_RIDE") ~= false
+end
+
+local function categoryEnabled(cat)
+    local ok, set = pcall(function() return ridingSettings:getCopy("CATEGORIES") end)
+    if not ok or type(set) ~= "table" then return true end
+    -- multiCheckbox stores the l10n keys ("size_tiny")
+    return set["size_" .. cat] ~= false
+end
+
+local function categoryFit(cat, mt)
+    local c = shared.SIZE_CATEGORY[cat] or shared.SIZE_CATEGORY.medium
+    local up = tonumber(sizeSettings:get("SIZE_" .. cat .. "_UP")) or c.up
+    local fwd = tonumber(sizeSettings:get("SIZE_" .. cat .. "_FWD")) or c.forward
+    local animName = sizeSettings:get("SIZE_" .. cat .. "_ANIM") or c.anim
+    local set = shared.animSetFor(mt, animName)
+    local liftKey = set or ((mt == shared.MOUNT_TYPE.GUAR) and "guar" or "horse")
+    return { up = up, forward = fwd, seatLift = shared.SEAT_LIFT[liftKey] or 1 }, set
 end
 
 -- ---------------------------------------------------------------------------
@@ -102,7 +212,10 @@ local mountType      = nil
 local controlsLocked = false
 local levitationAdded = false
 
+local autoMove = false     -- the AutoMove key: the mount keeps going forward
+local mountFlies = false
 local held = { forward = false, back = false, left = false, right = false,
+               up = false, down = false,
                gallop = false }
 local lastSent = nil
 
@@ -150,6 +263,53 @@ local function removeLevitation()
 end
 
 -- ---------------------------------------------------------------------------
+-- FOLLOWING THE BACK IN MOTION (2026-11-15)
+-- ---------------------------------------------------------------------------
+-- The saddle is measured with the creature standing. Walking and galloping it
+-- bobs, and not around the standing height: measured gaps (rider seat minus
+-- back) while galloping were guar -27..+1, kagouti -25..+28 -- on average the
+-- rider sank into the back. Chasing the bob frame by frame would lag it, so
+-- this tracks its MEAN instead: one rendering ray under the rider every
+-- FOLLOW_INTERVAL, an average over about a second, and the global script
+-- eases the seat to it. Only while mounted; nothing runs otherwise.
+local FOLLOW_INTERVAL = 0.12
+local FOLLOW_TAU = 0.8          -- seconds: the averaging time
+local FOLLOW_SEND = 2           -- units of change worth telling the global
+local followMount, followAcc, followMean, followSent = nil, 0, nil, nil
+local followBusy = false
+
+local function followReset(mountObj)
+    followMount, followAcc, followMean, followSent, followBusy = mountObj, 0, nil, nil, false
+end
+
+local function followTick(dt)
+    if not followMount or followBusy or not nearby.asyncCastRenderingRay then return end
+    followAcc = followAcc + dt
+    if followAcc < FOLLOW_INTERVAL then return end
+    local step = followAcc
+    followAcc = 0
+    local m = followMount
+    if not m:isValid() then return end
+    local rp = self.object.position
+    followBusy = true
+    nearby.asyncCastRenderingRay(async:callback(function(r)
+        followBusy = false
+        if not mounted or followMount ~= m or not m:isValid() then return end
+        if not (r and r.hit and r.hitObject == m and r.hitPos) then return end
+        -- the back under the rider, relative to the CREATURE's origin: not to
+        -- the rider, whose height this very correction moves (measured that
+        -- way it fed back on itself and swung +-10 around the target)
+        local back = r.hitPos.z - m.position.z
+        local k = math.min(1, step / FOLLOW_TAU)
+        followMean = followMean and (followMean + (back - followMean) * k) or back
+        if not followSent or math.abs(followMean - followSent) >= FOLLOW_SEND then
+            followSent = followMean
+            core.sendGlobalEvent('WhyWalk_SeatBack', { player = self.object, back = followMean })
+        end
+    end), util.vector3(rp.x, rp.y, rp.z + 300), util.vector3(rp.x, rp.y, m.position.z - 20), { ignore = self.object })
+end
+
+-- ---------------------------------------------------------------------------
 -- CONTROL INTENT
 -- ---------------------------------------------------------------------------
 
@@ -162,13 +322,20 @@ local function sendControl(force)
 
     local throttle = 0
     if held.forward and not held.back then throttle = 1
-    elseif held.back and not held.forward then throttle = -1 end
+    elseif held.back and not held.forward then throttle = -1
+    elseif autoMove then throttle = 1 end
+
+    local climb = 0
+    if mountFlies then
+        if held.up and not held.down then climb = 1
+        elseif held.down and not held.up then climb = -1 end
+    end
 
     local steer = 0
     if held.left and not held.right then steer = -1
     elseif held.right and not held.left then steer = 1 end
 
-    local key = intentKey(throttle, steer, held.gallop)
+    local key = intentKey(throttle, steer, held.gallop) .. ":" .. climb
     if not force and key == lastSent then return end
     lastSent = key
 
@@ -177,6 +344,7 @@ local function sendControl(force)
         throttle = throttle,
         steer    = steer,
         gallop   = held.gallop,
+        climb    = climb,
     })
 end
 
@@ -204,7 +372,8 @@ local function findMountTarget()
     if result.distance and result.distance > TUNING.freeRideRange then return nil end
     if not types.Creature.objectIsInstance(obj) then return nil end
 
-    if shared.isBlacklisted(obj.recordId, blacklistedIds()) then
+    if isPlayerBlacklisted(obj.recordId)
+       or (shared.isBlacklisted(obj.recordId) and not isWhitelisted(obj.recordId)) then
         return nil, "blacklisted"
     end
 
@@ -222,10 +391,19 @@ local function onMounted(data)
     mounted    = true
     freeRiding = data and data.freeRide == true
     mountType  = data and data.mountType or nil
+    mountFlies = data and data.flies == true or false
+    autoMove   = false
+    followReset(data and data.mount)
 
-    held.forward, held.back = false, false
-    held.left, held.right   = false, false
-    held.gallop             = false
+    -- Seeded from what is held now: an action handler fires on a CHANGE, so
+    -- W held through the climb-on would otherwise not count until re-pressed.
+    local function rng(a) local ok, v = pcall(input.getRangeActionValue, a); return ok and (v or 0) > 0.5 end
+    held.forward, held.back = rng('MoveForward'), rng('MoveBackward')
+    held.left, held.right   = rng('MoveLeft'), rng('MoveRight')
+    held.up, held.down      = false, false
+    local okRun, run = pcall(input.getBooleanActionValue, 'Run')
+    local always = storage.playerSection('SettingsOMWControls'):get('alwaysRun') == true
+    held.gallop = (not mountFlies) and ((okRun and run == true) ~= always)
     lastSent = nil
 
     flowYield(true)
@@ -234,7 +412,7 @@ local function onMounted(data)
 
     self.object:sendEvent('WhyWalk_AnimMounted', {
         mount = data and data.mount, mountType = mountType, freeRide = freeRiding,
-        transition = data and data.transition,
+        transition = data and data.transition, animSet = data and data.animSet,
     })
 
     if not freeRiding then sendControl(true) end
@@ -246,6 +424,8 @@ end
 
 local function onDismounted()
     mounted, freeRiding, mountType = false, false, nil
+    mountFlies, autoMove = false, false
+    followReset(nil)
     held.forward, held.back = false, false
     held.left, held.right   = false, false
     held.gallop             = false
@@ -265,6 +445,8 @@ local function onMountRefused(data)
         ui.showMessage(core.l10n(L10N_CONTEXT)('msg_interior_refused'))
     elseif reason == 'notamount' then
         ui.showMessage(core.l10n(L10N_CONTEXT)('msg_not_a_mount'))
+    elseif reason == 'aggressive' then
+        ui.showMessage(core.l10n(L10N_CONTEXT)('msg_aggressive_refused'))
     end
 end
 
@@ -290,31 +472,42 @@ end
 -- hit, and the tables decide as before. (whywalk_shared.chooseSaddle)
 local BACK_PROBE = { -20, 0, 20 }
 
+-- WHERE ALONG THE BACK (2026-11-15): the back is sampled nose to tail
+-- (whywalk_shared.SADDLE_SEARCH.samples rays, all cast at once, so the answer
+-- is one frame away, not thirteen) and whywalk_shared.saddlePointFromSamples
+-- picks where the rider goes. The old three rays at a fixed point -10 from the
+-- origin put the rider wherever the origin happened to be: a guar's haunches,
+-- a bear's rump. Measured on 20 creatures in OpenMW 0.52.
 local function measureBack(target, mt, done)
     if not (nearby.asyncCastRenderingRay and target and target:isValid()) then return done(nil) end
     local o = target.position
     local yaw = target.rotation:getYaw()
     local fwdDir = util.vector3(math.sin(yaw), math.cos(yaw), 0)
-    local fwd0 = mt and shared.profileFor(mt).saddle.forward or 0
     local box = target:getBoundingBox()
     local top = box and (box.center.z + box.halfSize.z) or (o.z + 400)
-    local hits, i = {}, 0
-    local function nextRay()
-        i = i + 1
-        if i > #BACK_PROBE then
-            if #hits == 0 then return done(nil) end
-            table.sort(hits)
-            return done(hits[math.floor((#hits + 1) / 2)] - o.z)
-        end
-        local q = o + fwdDir * (fwd0 + BACK_PROBE[i])
+    local half = box and math.max(box.halfSize.x, box.halfSize.y) or 100
+    local bc = box and (box.center - o) or util.vector3(0, 0, 0)
+    local centreFwd = bc.x * fwdDir.x + bc.y * fwdDir.y
+    local n = shared.SADDLE_SEARCH.samples
+    local samples, pending = {}, n
+    local function finish()
+        local f, z = shared.saddlePointFromSamples(samples)
+        if not z then return done(nil) end
+        done(z, f)
+    end
+    for i = 1, n do
+        local f = centreFwd + half * (2 * (i - 1) / (n - 1) - 1) * 0.95
+        local q = o + fwdDir * f
+        local entry = { f = f }
+        samples[i] = entry
         nearby.asyncCastRenderingRay(async:callback(function(r)
             if r and r.hit and r.hitObject == target and r.hitPos then
-                hits[#hits + 1] = r.hitPos.z
+                entry.z = r.hitPos.z - o.z
             end
-            nextRay()
+            pending = pending - 1
+            if pending == 0 then finish() end
         end), util.vector3(q.x, q.y, top + 200), util.vector3(q.x, q.y, o.z - 20), { ignore = self.object })
     end
-    nextRay()
 end
 
 -- ---------------------------------------------------------------------------
@@ -339,6 +532,8 @@ local function sendSeated(seated)
     core.sendGlobalEvent(EV.PLAYER_SEATED, { player = self.object, seated = seated })
 end
 
+local mountTarget
+
 local function requestMount()
     if hudHidden() then return end
     if not mounted and tasBusy() then return end
@@ -355,11 +550,25 @@ local function requestMount()
         end
         return
     end
+    mountTarget(target, mt, free)
+end
 
-    measureBack(target, mt, function(measuredUp)
+-- The mount request proper, for a creature already chosen: measure the back,
+-- apply the size category and the lists, ask the global script.
+mountTarget = function(target, mt, free)
+    measureBack(target, mt, function(measuredUp, measuredForward)
+        local cat = shared.categoryFor(measuredUp or (shared.saddleFromProfile(target.recordId) or {}).up)
+        local white = isWhitelisted(target.recordId)
+        if not white and not categoryEnabled(cat) then
+            ui.showMessage(core.l10n(L10N_CONTEXT)("msg_category_off", { size = core.l10n(L10N_CONTEXT)("size_" .. cat) }))
+            return
+        end
+        local fit, animSet = categoryFit(cat, mt)
         core.sendGlobalEvent(EV.REQUEST_MOUNT, {
             player = self.object, mount = target, mountType = mt, freeRide = free,
             allowInteriors = allowInteriors(), measuredUp = measuredUp,
+            measuredForward = measuredForward, category = cat, fit = fit, animSet = animSet,
+            whitelisted = white, allowAggressive = freeRide(),
         })
     end)
 end
@@ -372,39 +581,80 @@ local function requestJump()
 end
 input.registerTriggerHandler("Jump", async:callback(requestJump))
 
-local KEYMAP = {
-    w = "forward", s = "back", a = "left", d = "right",
-}
+-- INPUT ACTIONS, not key symbols (2026-11-15): rebound movement keys work,
+-- and nothing runs per frame -- each handler fires on a change of value.
+-- Run is the engine's rule: the Run action XOR the "Always run" setting.
+local omwControls = storage.playerSection('SettingsOMWControls')
+local function alwaysRun() return omwControls:get('alwaysRun') == true end
+
+local function flyKeys()
+    -- p37z's mapping by default: Sneak climbs, Run dives.
+    if ridingSettings:get("FLY_KEYS") == "inverted" then return "Run", "Sneak" end
+    return "Sneak", "Run"
+end
+
+local function refreshGallop()
+    local run = input.getBooleanActionValue('Run')
+    if mountFlies then run = false end   -- on a flier Run steers altitude
+    held.gallop = run ~= alwaysRun()
+end
+
+local function onMoveAction(slot)
+    return async:callback(function(value)
+        if not mounted or hudHidden() then
+            if not mounted then held[slot] = false end
+            return
+        end
+        local on = (tonumber(value) or (value and 1 or 0)) > 0.5
+        held[slot] = on
+        -- the engine's rule: pressing forward or back cancels auto-move
+        if on and (slot == "forward" or slot == "back") then autoMove = false end
+        refreshGallop()
+        sendControl(false)
+    end)
+end
+input.registerActionHandler('MoveForward',  onMoveAction("forward"))
+input.registerActionHandler('MoveBackward', onMoveAction("back"))
+input.registerActionHandler('MoveLeft',     onMoveAction("left"))
+input.registerActionHandler('MoveRight',    onMoveAction("right"))
+
+local function onModifier(action)
+    return async:callback(function(value)
+        if not mounted then return end
+        local up, down = flyKeys()
+        if mountFlies then
+            if action == up then held.up = value == true end
+            if action == down then held.down = value == true end
+        end
+        refreshGallop()
+        sendControl(false)
+    end)
+end
+input.registerActionHandler('Run',   onModifier('Run'))
+input.registerActionHandler('Sneak', onModifier('Sneak'))
+
+-- AutoMove: the engine's own handler ignores it while movement is
+-- overridden (it is, while riding), so the ride takes it.
+input.registerTriggerHandler('AutoMove', async:callback(function()
+    if not mounted or freeRiding or hudHidden() then return end
+    autoMove = not autoMove
+    sendControl(false)
+end))
+-- AlwaysRun likewise: the engine ignores the toggle while overridden.
+input.registerTriggerHandler('AlwaysRun', async:callback(function()
+    if not mounted or hudHidden() then return end
+    pcall(function() omwControls:set('alwaysRun', not alwaysRun()) end)
+    refreshGallop()
+    sendControl(false)
+end))
 
 local function onKeyPress(key)
     if not mounted then return end
     if hudHidden() then return end
     local sym = key and key.symbol
-    if not sym then return end
-
-    local slot = KEYMAP[sym]
-    if slot then
-        held[slot] = true
-    elseif sym == "x" then
+    if sym == "x" then
         core.sendGlobalEvent(EV.REQUEST_DISMOUNT, { player = self.object })
-        return
-    else
     end
-
-    held.gallop = input.isShiftPressed()
-    sendControl(false)
-end
-
-local function onKeyRelease(key)
-    if not mounted then return end
-    local sym = key and key.symbol
-    if not sym then return end
-
-    local slot = KEYMAP[sym]
-    if slot then held[slot] = false end
-
-    held.gallop = input.isShiftPressed()
-    sendControl(false)
 end
 
 -- ---------------------------------------------------------------------------
@@ -459,8 +709,27 @@ local function onRivalMount()
           .. " Disable the other riding mod's .omwscripts, or disable WhyWalk.")
 end
 
+-- INTEROP: another mod (or a test) asks to mount a particular creature, by
+-- the same path as looking at it and pressing Activate: the same lists,
+-- settings, measuring and messages.  player:sendEvent('WhyWalk_MountTarget', { target = creature })
+local function onMountTargetRequest(data)
+    local target = data and data.target
+    if mounted or not (target and target:isValid()) then return end
+    if not types.Creature.objectIsInstance(target) then return end
+    if tasBusy() then return end
+    if isPlayerBlacklisted(target.recordId)
+       or (shared.isBlacklisted(target.recordId) and not isWhitelisted(target.recordId)) then
+        ui.showMessage(core.l10n(L10N_CONTEXT)("msg_blacklisted"))
+        return
+    end
+    local mt = shared.getMountType(target.recordId)
+    if not mt and not TUNING.freeRideEnabled then return end
+    mountTarget(target, mt, mt == nil)
+end
+
 return {
     eventHandlers = {
+        WhyWalk_MountTarget = onMountTargetRequest,
         [EV.MOUNTED]       = onMounted,
         [EV.DISMOUNTED]    = onDismounted,
         [EV.DISMOUNT_START] = onDismountStart,
@@ -474,7 +743,7 @@ return {
     },
     engineHandlers = {
         onKeyPress   = onKeyPress,
-        onKeyRelease = onKeyRelease,
+        onUpdate     = function(dt) if mounted and followMount then followTick(dt) end end,
         onSave       = onSave,
         onLoad       = onLoad,
         onInit       = function() sendSeated(tasBusy()) end,

@@ -109,3 +109,97 @@ riding_blacklist_description: |-
 
 msg_blacklisted: "You have set this creature as one you never ride. Change that in WhyWalk's settings."
 msg_seated_refused: "Get up first."
+
+riding_whitelist_name: "Always ride these creatures"
+riding_whitelist_description: |-
+  Record IDs, one per entry, case does not matter.
+
+  A creature on this list can always be mounted: even a biped or a creature
+  that carries weapons, one in a size category you have switched off, or an
+  aggressive one with "Free ride" off. "Never ride these creatures" still
+  wins over this list.
+
+  Mods can add to both lists without touching your settings, by shipping a
+  file in scripts/WhyWalk/config/ (see 00_whywalk.yaml there).
+
+riding_freeride_name: "Free ride"
+riding_freeride_description: |-
+  On: any creature will carry you, including an aggressive one.
+
+  Off: aggressive creatures refuse -- those that would attack you at the
+  distance you mount them from, by Morrowind's own rule (their Fight rating
+  plus the closeness bonus reaching 100). In the vanilla game that is wolves,
+  netches, kagouti, alit, cliff racers; a guar or a scrib still carries you.
+  Creatures on "Always ride these creatures" are exempt.
+
+riding_categories_name: "Rideable sizes"
+riding_categories_description: |-
+  Which size categories can be ridden at all. The size is the height of the
+  back where you sit, measured when you mount.
+
+size_tiny: "Tiny"
+size_small: "Small"
+size_medium: "Medium"
+size_large: "Large"
+size_huge: "Huge"
+
+riding_flykeys_name: "Flying: altitude keys"
+riding_flykeys_description: |-
+  On a flying mount the altitude follows two keys, as in p37z: the mount
+  pitches its nose up or down and flies along it. Holding a key with no
+  forward input still climbs or sinks, slowly.
+
+  On a flier, Run steers altitude instead of galloping; "Always run" still
+  sets the pace.
+
+p37z: "Sneak climbs, Run dives (p37z)"
+inverted: "Run climbs, Sneak dives"
+
+msg_category_off: "You have switched off riding {size} creatures. Change that in WhyWalk's settings."
+msg_aggressive_refused: "It will not carry you. Turn on Free ride in WhyWalk's settings to ride aggressive creatures."
+
+# --- Size categories -----------------------------------------------------
+sizes_group_name: "Size categories"
+sizes_group_description: |-
+  Where you sit and how, by the size of the creature. The size is the height
+  of the back where you sit, measured when you mount:
+
+  Tiny under 45 (scrib, rat). Small under 75 (wolf, clannfear, boar).
+  Medium under 130 (guar, nix-hound, alit). Large under 250 (kagouti).
+  Huge above that (netch, cliff racer, silt strider).
+
+  Where you sit along the back is found when you mount: the highest level
+  stretch in the middle of the body. These settings shift that.
+
+size_up_description: |-
+  Raises (+) or lowers (-) the seat, in world units, for every creature of this
+  size. 0 sits exactly on the back.
+
+size_fwd_description: |-
+  Moves the seat forward (+) or back (-) along the creature, in world units.
+
+size_anim_description: |-
+  How you sit. Straddle (horse) and straddle (guar) are the two riding poses;
+  Sit puts you on the back with your knees forward and together, which suits a
+  broad back you cannot straddle. Guar and horse riding mods' own creatures
+  keep their own poses.
+
+horse: "Straddle (horse)"
+guar: "Straddle (guar)"
+sit: "Sit"
+
+size_tiny_up_name: "Tiny: seat height"
+size_tiny_fwd_name: "Tiny: seat forward"
+size_tiny_anim_name: "Tiny: pose"
+size_small_up_name: "Small: seat height"
+size_small_fwd_name: "Small: seat forward"
+size_small_anim_name: "Small: pose"
+size_medium_up_name: "Medium: seat height"
+size_medium_fwd_name: "Medium: seat forward"
+size_medium_anim_name: "Medium: pose"
+size_large_up_name: "Large: seat height"
+size_large_fwd_name: "Large: seat forward"
+size_large_anim_name: "Large: pose"
+size_huge_up_name: "Huge: seat height"
+size_huge_fwd_name: "Huge: seat forward"
+size_huge_anim_name: "Huge: pose"

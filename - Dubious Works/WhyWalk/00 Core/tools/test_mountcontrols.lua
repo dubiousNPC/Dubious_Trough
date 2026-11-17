@@ -67,7 +67,15 @@ selfStub = {
     end,
 }
 
+local vmt = {}
+vmt.__sub = function(a, b) return setmetatable({ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z }, vmt) end
+local posY = 0
+setmetatable(selfStub, { __index = function(_, k)
+    if k == 'position' then posY = posY + (engine.speed or 0) / 60; return setmetatable({ x = 0, y = posY, z = 0 }, vmt) end
+end })
 package.loaded['openmw.self'] = selfStub
+local stalls = 0
+package.loaded['openmw.core'] = { sendGlobalEvent = function(name) if name == 'WhyWalk_MountStalled' then stalls = stalls + 1 end end }
 package.loaded['openmw.types'] = {
     Actor = {
         isOnGround      = function() return engine.onGround end,
@@ -282,6 +290,24 @@ realControls.movement = nil
 eh.onUpdate(1 / 60)
 check('onLoad leaves the script dormant, not riding',
       realControls.movement == nil, realControls.movement)
+
+-- 2026-11-15: a mount asked to walk that does not move reports a stall
+ev.WhyWalk_MountStart({ player = rider, turnRate = 2.0 })
+engine.onGround, engine.walkSpeed = true, 100
+ev.WhyWalk_MountControl({ throttle = 1 })
+engine.speed = 10   -- units per second of REAL movement, via the stub's position
+stalls = 0
+for _ = 1, 30 do eh.onUpdate(1 / 60) end       -- 0.5 s barely moving
+check('walking asked, 10% of the walk speed for 0.5 s: one stall reported', stalls == 1, stalls)
+engine.speed = 95
+stalls = 0
+for _ = 1, 60 do eh.onUpdate(1 / 60) end
+check('walking at speed: no stall', stalls == 0, stalls)
+ev.WhyWalk_MountControl({ throttle = 0 })
+engine.speed = 0
+for _ = 1, 60 do eh.onUpdate(1 / 60) end
+check('standing still on purpose: no stall', stalls == 0, stalls)
+ev.WhyWalk_MountStop({})
 
 print(('\n%d passed, %d failed'):format(pass, fail))
 if fail > 0 then os.exit(1) end

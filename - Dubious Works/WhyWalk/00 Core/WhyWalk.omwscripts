@@ -5,6 +5,7 @@
 # MENU: a settings-menu renderer, so it must load before the group that uses
 # it. Vendored from Bor's Drop-in Utils; see the file header.
 MENU: scripts/WhyWalk/renderers/textSet.lua
+MENU: scripts/WhyWalk/renderers/multiCheckbox.lua
 
 PLAYER: scripts/SharedRay/SharedRay_v2.lua
 

@@ -53,6 +53,7 @@ local LOOPS = 999999
 
 local mounted      = false
 local mountType    = nil
+local animSet      = nil   -- the size category's set, when the mount type's own is not verified
 local currentState = nil
 local currentGroup = nil
 
@@ -72,14 +73,24 @@ local function playLoop(state)
     if not mounted then return end
     if currentState == state then return end
 
-    local group = shared.resolveAnim(mountType, state, nil, hasGroup)
+    local group, hold = shared.resolveAnim(mountType, state, nil, hasGroup, animSet)
     if not group then return end   -- mount has no clip for this state
 
-    I.AnimationController.playBlendedAnimation(group, {
-        startKey = "start", stopKey = "stop",
-        priority = RIDE_PRIORITY, blendMask = RIDE_BLEND_MASK,
-        loops = LOOPS, forceLoop = true, autoDisable = false,
-    })
+    if hold then
+        -- a held pose (the "sit" set): the clip's last frame, kept
+        if currentGroup == group then currentState = state; return end
+        I.AnimationController.playBlendedAnimation(group, {
+            startKey = "stop", stopKey = "stop",
+            priority = RIDE_PRIORITY, blendMask = RIDE_BLEND_MASK,
+            loops = 0, autoDisable = false,
+        })
+    else
+        I.AnimationController.playBlendedAnimation(group, {
+            startKey = "start", stopKey = "stop",
+            priority = RIDE_PRIORITY, blendMask = RIDE_BLEND_MASK,
+            loops = LOOPS, forceLoop = true, autoDisable = false,
+        })
+    end
     currentState, currentGroup = state, group
 end
 
@@ -105,8 +116,8 @@ I.AnimationController.addAnimationEndedHandler(function(groupname)
 end)
 
 local function playOneShot(state, done)
-    local group = shared.resolveAnim(mountType, state, nil, hasGroup)
-    if not group then return done() end   -- no clip for this state: proceed
+    local group, hold = shared.resolveAnim(mountType, state, nil, hasGroup, animSet)
+    if not group or hold then return done() end   -- no clip for this state, or a held pose: proceed
 
     pendingOneShot = { group = group, done = done }
 
@@ -420,6 +431,7 @@ local function onAnimMounted(data)
     if aboard then stopVessel() end
     mounted        = true
     mountType      = data and data.mountType or nil
+    animSet        = data and data.animSet or nil
     cancelOneShot()
     replayDisabled = false
     reissueTotal, rideStartedAt = 0, core.getSimulationTime()
@@ -478,13 +490,16 @@ local function onAnimDismounted()
 
     mounted       = false
     mountType     = nil
+    animSet       = nil
     cancelOneShot()
     if not aboard then unsubscribeRefresh() end
     clearCameraOffset()
     stopAnim()
     -- a dismount clip still playing finishes on its own (autoDisable); a
     -- mount clip interrupted by an instant dismount does not
-    if transitionGroup and not transitionGroup:find("^wwvault2") then cancelTransition() end
+    -- (The dismount clip was renamed wwvault2 -> wwdismount in the 2026-11-15
+    -- upload; matching the old name cancelled the new clip at the landing.)
+    if transitionGroup and transitionGroup ~= shared.MOUNT_TRANSITION.dismount.group then cancelTransition() end
 end
 
 local function onAnimState(data)

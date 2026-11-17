@@ -213,7 +213,7 @@ local EV_MOUNT = {
 
 local pendingStart = nil
 
-local function attachMountScript(mount, freeRide, player, profile)
+local function attachMountScript(mount, freeRide, player, profile, flies)
     if freeRide then return end
     if not mount or not mount:isValid() then return end
     if not mount:hasScript(MOUNT_SCRIPT) then
@@ -223,6 +223,7 @@ local function attachMountScript(mount, freeRide, player, profile)
         mount    = mount,
         player   = player,
         turnRate = profile.turnRate,
+        flies    = flies == true,
     }
 end
 
@@ -290,7 +291,7 @@ local function onRequestMount(data)
     local record = types.Creature.objectIsInstance(mount)
         and types.Creature.record(mount) or nil
     local barred, why = shared.barredFromRiding(mount.recordId, record)
-    if barred then
+    if barred and data.whitelisted ~= true then
         player:sendEvent(EV.MOUNT_REFUSED, { reason = 'notamount', detail = why })
         if DEBUG then
             print(string.format("[WhyWalk] %s refused as a mount: %s",
@@ -298,14 +299,36 @@ local function onRequestMount(data)
         end
         return
     end
-    if shared.isBlacklisted(mount.recordId) then
+    if shared.isBlacklisted(mount.recordId) and data.whitelisted ~= true then
         player:sendEvent(EV.MOUNT_REFUSED, { reason = 'blacklisted' })
         return
+    end
+
+    -- "Free ride" off: an aggressive creature will not carry you -- one that
+    -- would attack at this distance by Morrowind's own Fight test
+    -- (whywalk_shared.isAggressive). Whitelisted creatures are exempt.
+    if data.allowAggressive == false and data.whitelisted ~= true then
+        local ok, fight = pcall(function() return types.Actor.stats.ai.fight(mount).modified end)
+        local base = tonumber(core.getGMST('iFightDistanceBase'))
+        local mult = tonumber(core.getGMST('fFightDistanceMultiplier'))
+        local dist = (mount.position - player.position):length()
+        if ok and shared.isAggressive(fight, dist, base, mult) then
+            player:sendEvent(EV.MOUNT_REFUSED, { reason = 'aggressive', fight = fight })
+            return
+        end
     end
 
     local mountType = data.mountType or shared.getMountType(mount.recordId)
     local freeRide  = data.freeRide == true or mountType == nil
     if freeRide and not TUNING.freeRideEnabled then return end
+    -- EVERY creature is steered now (2026-11-15), not only the typed ones: a
+    -- wolf or a bear ridden "free" kept its own AI and ignored W, AutoMove
+    -- and Run. An unknown creature still needs freeRideEnabled to be ridden
+    -- at all; once on, it takes the controller with the default profile.
+    -- Fliers included (altitude on Sneak / Run, p37z-style), so a cliff racer
+    -- no longer flies off on its own with the rider aboard.
+    local flies = record and record.canFly == true
+    freeRide = false
 
     if not interiorAllowed(mount, data.allowInteriors) then
         player:sendEvent(EV.MOUNT_REFUSED, { reason = 'interior' })
@@ -316,11 +339,16 @@ local function onRequestMount(data)
 
     local saddle, source = shared.chooseSaddle(mount.recordId, mountType, data.measuredUp,
         shared.saddleFromProfile(mount.recordId),
-        (not mountType) and shared.saddleFromBoundingBox(mount) or nil)
+        -- the box only when nothing was measured: reading it logged a "no mount
+        -- profile" line on every mount even though the measurement won
+        (not mountType and data.measuredUp == nil) and shared.saddleFromBoundingBox(mount) or nil,
+        data.measuredForward, data.fit)
     session.profile.saddle = saddle
     session.saddleSource = source
+    session.baseBack = (source == 'measured') and data.measuredUp or nil
 
-    attachMountScript(mount, freeRide, player, session.profile)
+    session.category, session.animSet, session.flies = data.category, data.animSet, flies
+    attachMountScript(mount, freeRide, player, session.profile, flies)
 
     -- Climb on: the player is carried from where they stand to the saddle
     -- over the transition clip (MOUNT TRANSITIONS in whywalk_shared).
@@ -341,6 +369,7 @@ local function onRequestMount(data)
     player:sendEvent(EV.MOUNTED, {
         mount = mount, mountType = mountType, freeRide = freeRide,
         saddleUp = saddle.up, saddleSource = source, transition = transition,
+        saddleForward = saddle.forward, category = data.category, animSet = data.animSet, flies = flies,
     })
 
     if DEBUG then
@@ -370,6 +399,36 @@ local function onRequestDismount(data)
 end
 
 
+-- The player script's running average of the back's height under the rider
+-- (above the creature's origin) while riding. The seat follows the change
+-- from the height measured when mounting, easing at SEAT_EASE units/second so
+-- a correction is never a jump, and capped so an odd ray cannot throw the
+-- rider off.
+local SEAT_EASE = 40
+local SEAT_CORRECTION_MAX = 40
+local function onSeatBack(data)
+    local s = session
+    if not s or s.transition or not s.baseBack or not (data and type(data.back) == 'number') then return end
+    if data.player and data.player ~= s.player then return end
+    s.seatTarget = math.max(-SEAT_CORRECTION_MAX, math.min(SEAT_CORRECTION_MAX, data.back - s.baseBack))
+end
+
+-- The mount was asked to walk and did not (whywalk_mount.checkStall): the
+-- seat moves back STALL_STEP, up to STALL_MAX in all. Logged once per ride.
+local STALL_STEP, STALL_MAX = 8, 32
+local function onMountStalled(data)
+    local s = session
+    if not s or s.transition or not (data and data.mount == s.mount) then return end
+    s.stallShift = s.stallShift or 0
+    if s.stallShift >= STALL_MAX then return end
+    s.stallShift = s.stallShift + STALL_STEP
+    s.profile.saddle = { forward = s.profile.saddle.forward - STALL_STEP, right = s.profile.saddle.right, up = s.profile.saddle.up }
+    if s.stallShift == STALL_STEP then
+        print(string.format("[WhyWalk] '%s' could not walk with the rider where they sat; moving the seat back (%d so far)",
+            tostring(s.mount.recordId), s.stallShift))
+    end
+end
+
 local function onControl(data)
     if not session then return end
     if data.player and data.player ~= session.player then return end
@@ -383,6 +442,7 @@ local function onControl(data)
         steer    = data.steer,
         gallop   = data.gallop,
         jump     = data.jump,
+        climb    = data.climb,
     })
 end
 
@@ -430,6 +490,21 @@ local function onUpdate(dt)
 
     if core.isWorldPaused() or dt <= 0 then return end
 
+    -- The controller starts BEFORE the climb, not after it: until START the
+    -- creature runs its own AI, and a cliff racer flew off (3112 u/s on the
+    -- arc) and a netch wandered while the rider was still climbing on.
+    if pendingStart then
+        local st = pendingStart
+        pendingStart = nil
+        if st.mount:isValid() and st.mount:hasScript(MOUNT_SCRIPT) then
+            st.mount:sendEvent(EV_MOUNT.START, {
+                player   = st.player,
+                turnRate = st.turnRate,
+                flies    = st.flies,
+            })
+        end
+    end
+
     -- TRANSITIONS: the rider is on an arc, not on the saddle.
     local tr = s.transition
     if tr then
@@ -459,16 +534,6 @@ local function onUpdate(dt)
         end
     end
 
-    if pendingStart then
-        local st = pendingStart
-        pendingStart = nil
-        if st.mount:isValid() and st.mount:hasScript(MOUNT_SCRIPT) then
-            st.mount:sendEvent(EV_MOUNT.START, {
-                player   = st.player,
-                turnRate = st.turnRate,
-            })
-        end
-    end
 
     if s.mount.cell ~= s.lastCell then
         s.lastCell = s.mount.cell
@@ -481,7 +546,14 @@ local function onUpdate(dt)
     local mountPos = s.mount.position
     local mountYaw = s.mount.rotation:getYaw()
 
+    if s.seatTarget then
+        local cur = s.seatOffset or 0
+        local d = s.seatTarget - cur
+        local step = SEAT_EASE * dt
+        s.seatOffset = cur + math.max(-step, math.min(step, d))
+    end
     local riderPos = saddlePosition(mountPos, mountYaw, s.profile.saddle)
+    if s.seatOffset then riderPos = riderPos + util.vector3(0, 0, s.seatOffset) end
 
     local drift = (s.player.position - riderPos):length()
     if drift > TUNING.maxRiderDrift then
@@ -510,6 +582,12 @@ local function onSave()
         mountType = session.mountType,
         freeRide  = session.freeRide,
         allowInteriors = session.allowInteriors,
+        saddle    = session.profile.saddle,
+        baseBack  = session.baseBack,
+        seatOffset = session.seatOffset,
+        animSet   = session.animSet,
+        category  = session.category,
+        flies     = session.flies,
     }
 end
 
@@ -532,11 +610,17 @@ local function onLoad(data)
     session = newSession(data.player, data.mount, data.mountType, data.freeRide)
     session.allowInteriors = data.allowInteriors == true
     session.lastCell = data.mount.cell
+    -- the saddle that was fitted, not the type's default (it was lost on load)
+    if type(data.saddle) == 'table' and data.saddle.up then session.profile.saddle = data.saddle end
+    session.baseBack = type(data.baseBack) == 'number' and data.baseBack or nil
+    session.seatOffset = type(data.seatOffset) == 'number' and data.seatOffset or nil
+    session.animSet, session.category, session.flies = data.animSet, data.category, data.flies
 
-    attachMountScript(data.mount, data.freeRide, data.player, session.profile)
+    attachMountScript(data.mount, data.freeRide, data.player, session.profile, data.flies)
 
     data.player:sendEvent(EV.MOUNTED, {
         mount = data.mount, mountType = data.mountType, freeRide = data.freeRide,
+        animSet = data.animSet, category = data.category, flies = data.flies,
     })
 end
 
@@ -576,6 +660,8 @@ return {
         [EV.REQUEST_MOUNT]    = onRequestMount,
         [EV.REQUEST_DISMOUNT] = onRequestDismount,
         [EV.CONTROL]          = onControl,
+        WhyWalk_SeatBack      = onSeatBack,
+        WhyWalk_MountStalled  = onMountStalled,
         [EV.PLAYER_SEATED]    = onPlayerSeated,
     },
     engineHandlers = {

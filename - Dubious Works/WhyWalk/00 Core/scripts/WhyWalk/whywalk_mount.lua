@@ -18,6 +18,7 @@
 ]]
 
 local self   = require('openmw.self')
+local core   = require('openmw.core')
 local types  = require('openmw.types')
 local shared = require('scripts.WhyWalk.whywalk_shared')
 
@@ -38,6 +39,20 @@ local gallop   = false
 local turnRate = 2.6      -- radians/sec at full steer, from the mount profile
 
 local jumpPending = false
+
+-- FLIERS (2026-11-15), after p37z: altitude by pitching the flier, which the
+-- engine then flies along. climb is -1 (descend), 0, 1 (climb), from the
+-- rider's keys. With no throttle a climb or descent still moves the flier
+-- slowly forward, so it can rise and sink in place-ish.
+local flies = false
+local climb = 0
+local CLIMB_PITCH = math.rad(35)     -- nose up/down while climbing/descending under way
+local HOVER_PITCH = math.rad(70)     -- ...and with no throttle: mostly straight up/down
+local PITCH_RATE  = math.rad(90)     -- per second toward the target pitch
+local HOVER_DRIVE = 1.0              -- movement while climbing with no throttle
+-- The engine's pitch sign for an actor: measured (see the report), positive
+-- pitches the nose DOWN, as for the player camera.
+local PITCH_SIGN = -1
 
 local rider = nil
 local lastState = nil
@@ -72,6 +87,38 @@ local function currentState()
     return STATE.WALK
 end
 
+-- STALL (2026-11-15): with the rider sat ahead of a small creature's centre,
+-- the creature walks into the rider's own collision box and barely moves
+-- (frost boar: 1-16 u/s on W with the rider at +5, 85 with the rider at -8;
+-- galloping pushes through). When the creature is asked to walk and does not,
+-- the global script is told and moves the seat back a little.
+local STALL_TIME = 0.35
+local STALL_FRACTION = 0.3
+local stallFor, stallReported = 0, 0
+local lastPos = nil
+
+-- Speed from the position, not getCurrentSpeed: that is the speed the actor is
+-- TRYING to move at, and reads the full walk speed while it stands still.
+local function checkStall(dt)
+    local pos = self.position
+    local prev = lastPos
+    lastPos = pos
+    if throttle <= 0 or flies or not prev or not types.Actor.isOnGround(self) then stallFor = 0; return end
+    local walk = types.Actor.getWalkSpeed(self) or 0
+    local d = pos - prev
+    local speed = math.sqrt(d.x * d.x + d.y * d.y) / dt
+    if walk > 0 and speed < walk * STALL_FRACTION then
+        stallFor = stallFor + dt
+        stallReported = stallReported + dt
+        if stallFor >= STALL_TIME and stallReported >= STALL_TIME and rider and rider:isValid() then
+            stallReported = 0
+            core.sendGlobalEvent('WhyWalk_MountStalled', { mount = self.object })
+        end
+    else
+        stallFor = 0
+    end
+end
+
 local function reportState()
     if not rider or not rider:isValid() then return end
     local st = currentState()
@@ -91,6 +138,8 @@ local function onMountStart(data)
     rider    = data and data.player
     lastState = nil
     turnRate = (data and tonumber(data.turnRate)) or turnRate
+    flies    = data and data.flies == true or false
+    climb    = 0
 
     if SUPPRESS_AI then self:enableAI(false) end
     clearControls()
@@ -101,6 +150,7 @@ local function onMountStop()
     throttle, steer, gallop = 0, 0, false
     jumpPending = false
     rider, lastState = nil, nil
+    climb = 0
 
     clearControls()
     if SUPPRESS_AI then self:enableAI(true) end
@@ -117,6 +167,7 @@ local function onMountControl(data)
     throttle = tonumber(data.throttle) or 0
     steer    = tonumber(data.steer) or 0
     gallop   = data.gallop == true
+    climb    = tonumber(data.climb) or 0
 end
 
 -- ---------------------------------------------------------------------------
@@ -135,6 +186,14 @@ local function onUpdate(dt)
 
     c.yawChange = steer ~= 0 and (steer * turnRate * dt) or 0
 
+    if flies then
+        local want = PITCH_SIGN * climb * (throttle == 0 and HOVER_PITCH or CLIMB_PITCH)
+        local d = want - self.rotation:getPitch()
+        local step = PITCH_RATE * dt
+        c.pitchChange = math.max(-step, math.min(step, d))
+        if climb ~= 0 and throttle == 0 then c.movement = HOVER_DRIVE end
+    end
+
     if jumpPending then
         c.jump = true
         jumpPending = false
@@ -142,6 +201,7 @@ local function onUpdate(dt)
         c.jump = false
     end
 
+    checkStall(dt)
     reportState()
 end
 

@@ -24,14 +24,6 @@
               judgement about the model.
 
     fly       the record's Flies flag.
-
-    THE SADDLE HEIGHT IS AN APPROXIMATION and the generator's own
-    header says how good: it fits the four hand-measured ground mounts
-    to within 12%. whywalk_shared.PROFILE still wins where it has an
-    entry, because those came from the riding mods' own configs.
-
-    SHARED SHAPES. Most creatures are variants of each other, so the
-    geometry lives in SHAPES and each id holds an index into it.
 ]]
 
 local M = {}
