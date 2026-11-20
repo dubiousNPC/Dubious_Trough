@@ -182,7 +182,9 @@ package.loaded['openmw.core'] = {
         lastGlobal = { name = n, payload = payload }
     end,
     getGameTime = function() return 0 end,
+    magic = { EFFECT_TYPE = { Levitate = 'levitate' } },
 }
+LEVITATE = {}
 package.loaded['openmw.types'] = {
     NPC = {
         objectIsInstance = function(o) return o == guide or o == playerObj or o == caravaner end,
@@ -197,6 +199,10 @@ package.loaded['openmw.types'] = {
     Creature = { objectIsInstance = function() return false end, record = function() return nil end },
     Player = { objectIsInstance = function(o) return o == playerObj end },
     Actor = {
+        -- records any Levitate change: Shipping must never make one (Core owns it)
+        activeEffects = function() return {
+            modify = function(_, n, id) LEVITATE[id] = (LEVITATE[id] or 0) + n end,
+        } end,
         inventory = function() return { countOf = function() return 500 end } end,
         stats = {
             attributes = {
@@ -349,11 +355,13 @@ check('the clock owes vanilla\'s straight-line hours', req.vanillaHours == math.
 
 print('aboard')
 ev.WWShipping_Started({ displayName = 'Gnaar Mok', vessel = 'Longboat' })
+check('aboard: Levitate untouched', next(LEVITATE) == nil, LEVITATE.levitate)
 log = {}
 openTravel()
 check('the travel window is closed while aboard', sequence():find('removeMode:Travel') ~= nil
       and sequence():find('message:msg_already_travelling') ~= nil, sequence())
 ev.WWShipping_Arrived({ displayName = 'Gnaar Mok' })
+check('ashore: Levitate untouched', next(LEVITATE) == nil, LEVITATE.levitate)
 log = {}
 openTravel()
 check('after arriving, nothing is latched: the window is left alone', not sequence():find('removeMode'), sequence())
@@ -367,6 +375,11 @@ log = {}
 openTravel()
 check('the vanilla window is left alone', not sequence():find('removeMode') and not sequence():find('popup:show'), sequence())
 package.loaded['openmw.interfaces'].UIToolkit = savedToolkit
+
+print('Levitate is Core\'s alone')
+ev.WWShipping_Started({ displayName = 'Gnaar Mok', vessel = 'Longboat' })
+P.engineHandlers.onLoad(nil)
+check('a voyage and a reload never touch Levitate', next(LEVITATE) == nil, LEVITATE.levitate)
 
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then error('test_intercept failed') end

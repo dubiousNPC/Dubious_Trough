@@ -29,7 +29,19 @@ end
 
 -- ---------------------------------------------------------------------------
 print('route data')
-check('140 routes imported', #R.routes == 140, #R.routes)
+-- 140 ship routes and, since 2026-11-18, Tamriel Rebuilt's 8 river strider routes
+local SHIP, STRIDER = {}, {}
+for _, r in ipairs(R.routes) do
+    if r.service == 'riverstrider' then STRIDER[#STRIDER + 1] = r else SHIP[#SHIP + 1] = r end
+end
+check('148 routes imported: 140 ship, 8 river strider', #R.routes == 148 and #SHIP == 140 and #STRIDER == 8,
+    #R.routes .. ' ' .. #SHIP .. ' ' .. #STRIDER)
+local svcOk = true
+for _, r in ipairs(R.routes) do if r.service ~= 'shipmaster' and r.service ~= 'riverstrider' then svcOk = false end end
+check('every route records its service', svcOk)
+local striderMount = true
+for _, r in ipairs(STRIDER) do if r.mount ~= 'a_riverstrider' then striderMount = false end end
+check('every strider route is sailed by a_riverstrider', striderMount)
 local badMount, badShape = 0, 0
 for _, r in ipairs(R.routes) do
     if not db.MOUNT[r.mount:lower()] then badMount = badMount + 1 end
@@ -50,12 +62,12 @@ check('a long straight leg is not a spike', stops.spike(longLeg) == nil, stops.s
 
 -- ---------------------------------------------------------------------------
 print('matching the vanilla shipmasters')
-local known = stops.knownNames(R.routes)
+local known = stops.knownNames(SHIP)
 local agree, routed, total = 0, 0, 0
 for _, g in ipairs(FIX) do
     for _, d in ipairs(g.dests) do
         total = total + 1
-        local r, rev = stops.match(R.routes, g, d, nil, known)
+        local r, rev = stops.match(SHIP, g, d, nil, known)
         local e = d.expect
         local same
         if not e then same = r == nil
@@ -78,7 +90,7 @@ end
 local function m(id, destName)
     local g = find(id)
     for _, d in ipairs(g.dests) do
-        if d.name == destName then return stops.match(R.routes, g, d, nil, known) end
+        if d.name == destName then return stops.match(SHIP, g, d, nil, known) end
     end
 end
 local r, rev = m('ano andaram', 'hla oad')
@@ -96,7 +108,7 @@ r = m("s'virr", 'fort frostmoth')
 check('Khuul -> vanilla Fort Frostmoth has no route (IT data is for a moved Solstheim)', r == nil)
 
 -- names bind only where the name is a route name
-local nameless = stops.match(R.routes, { x = 100771, y = 114190, name = nil },
+local nameless = stops.match(SHIP, { x = 100771, y = 114190, name = nil },
     { x = 141877, y = 38613, name = 'somewhere new' }, nil, known)
 check('an unknown cell name falls back to position', nameless and nameless.to == 'sadrith mora',
     nameless and nameless.to)
@@ -115,6 +127,67 @@ check('a_DE_ship is the Dunmer ship, mixed case and all', id == 'de_ship', id)
 check('Rindral Dralor (a Rogue) sells ship travel', db.isShipmaster('Rogue', 'rindral dralor'))
 check('a Shipmaster by class sells ship travel', db.isShipmaster('Shipmaster', 'anyone'))
 check('a caravaner does not', not db.isShipmaster('Caravaner', 'darvame hleran'))
+check('a therionaut sells river strider travel', db.serviceOf('T_Mw_RiverstriderService', 'tr_m1_aamunos_rolvar') == 'riverstrider')
+check('...and is not a shipmaster', not db.isShipmaster('T_Mw_RiverstriderService', 'tr_m1_aamunos_rolvar'))
+check('a shipmaster\'s service is shipmaster', db.serviceOf('Shipmaster', 'anyone') == 'shipmaster')
+check('a caravaner sells neither', db.serviceOf('Caravaner', 'darvame hleran') == nil)
+
+-- the river strider: its body is looked up, not shipped
+v, id = db.vesselFor('a_riverstrider', onlyVanilla, function() return nil end)
+check('no river strider body installed: the longboat sails its routes', id == 'longboat', id)
+local mesh
+v, id, mesh = db.vesselFor('a_riverstrider', nil, function(from)
+    return from.activators[1] == 'a_riverstrider' and 'tr/f/tr_riverstrider.nif' or nil end)
+check('a resolved body is used, and berths', id == 'riverstrider' and mesh == 'tr/f/tr_riverstrider.nif' and v.berth == true,
+    tostring(id) .. ' ' .. tostring(mesh))
+v, id, mesh = db.vesselFor('a_riverstrider', function(p) return p ~= 'meshes/tr/f/x.nif' end, function() return 'tr/f/x.nif' end)
+check('a resolved body that is not in the VFS falls back too', id == 'longboat', id)
+v = db.vesselFor('a_DE_ship', onlyVanilla)
+check('ships do not berth (they stop offshore; the passenger is put on the quay)', not v.berth)
+check('ships keep deck walking; the strider seats its passengers', not v.noDeck and db.VESSEL.riverstrider.noDeck == true)
+-- measured on IT's body: the passenger and the guide stand on its surface
+local rs = db.VESSEL.riverstrider
+check('strider seat on the neck (measured 143) and guide on the head (196)', rs.slots[1].z == 143 and rs.guideSlot.z == 196,
+    rs.slots[1].z .. ' ' .. rs.guideSlot.z)
+
+-- one place, two spellings
+check('Llotharis and Llothanis are one name', stops.canon('llotharis') == 'llothanis' and stops.canon('llothanis') == 'llothanis')
+check('...and the menu shows TR\'s spelling for both', R.names.llotharis == 'Llothanis' and R.names.llothanis == 'Llothanis', R.names.llotharis)
+local sk = stops.knownNames(STRIDER)
+local function striderTo(fromName, fx, fy, toName, tx, ty)
+    return stops.match(STRIDER, { x = fx, y = fy, name = fromName }, { x = tx, y = ty, name = toName }, nil, sk)
+end
+-- Alt Bosara to a cell named Llothanis: only an "alt bosara -> llotharis" file exists
+local r, rev = striderTo('alt bosara', 302173, -27112, 'llothanis', 275758, 81001)
+check('Alt Bosara -> Llothanis matches the Llotharis file', r ~= nil and r.to == 'llotharis' and not rev, r and r.to)
+-- Port Telvannis -> Tel Ouada has no file of its own: the reverse is sailed
+r, rev = striderTo('port telvannis', 340472, 128454, 'tel ouada', 205972, 153919)
+check('Port Telvannis -> Tel Ouada sails the Tel Ouada -> Port Telvannis file backwards', r ~= nil and rev == true, r and (r.from .. '>' .. r.to))
+-- a shipmaster never gets a strider route, and the other way round
+local shipKnown = stops.knownNames(SHIP)
+local sr = stops.match(SHIP, { x = 340472, y = 128454, name = 'port telvannis' }, { x = 276788, y = 82481, name = 'llothanis' }, nil, shipKnown)
+check('the ship set does not hold strider routes', sr == nil or sr.service ~= 'riverstrider')
+-- every TR therionaut destination (UESP, Transport) has a strider route one way or the other
+local pairsTR = { {'alt bosara','tel mothrivra'}, {'alt bosara','llothanis'}, {'gah sadrith','port telvannis'},
+    {'llothanis','tel ouada'}, {'llothanis','port telvannis'}, {'llothanis','alt bosara'}, {'port telvannis','llothanis'},
+    {'port telvannis','tel ouada'}, {'port telvannis','gah sadrith'}, {'port telvannis','sadas plantation'},
+    {'sadas plantation','port telvannis'}, {'tel mothrivra','alt bosara'}, {'tel ouada','llothanis'}, {'tel ouada','port telvannis'} }
+local missing = {}
+for _, p in ipairs(pairsTR) do
+    local ok = false
+    for _, rr in ipairs(STRIDER) do
+        local a, b = stops.canon(rr.from), stops.canon(rr.to)
+        if (a == p[1] and b == p[2]) or (a == p[2] and b == p[1]) then ok = true end
+    end
+    if not ok then missing[#missing + 1] = p[1] .. '-' .. p[2] end
+end
+check('every TR therionaut destination has a strider route (one way or reversed)', #missing == 0, table.concat(missing, ', '))
+
+-- berthing: a strider route re-ended beside a dock 1,200 past its end
+local line = { 0,0,0, 1000,0,0, 2000,0,0, 3000,0,0 }
+local out = path.extendTo(line, false, 4200, 0, nil)
+check('a berthing vessel stops STANDOFF short of the dock, at water level', out and out[#out - 2] == 4200 - path.STANDOFF and out[#out] == 0,
+    out and (out[#out - 2] .. ',' .. out[#out]))
 
 -- slot geometry: the bow slot of a ship heading east is east of the origin
 local x, y = db.slotWorld(0, 0, 0, math.pi / 2, { x = 0, y = 438, z = 0 })

@@ -75,17 +75,28 @@ M.ends = ends
 ---@param known table|nil from knownNames, cached by the caller
 ---@return table|nil route, boolean reversed, table|nil why { dOrigin, dDest, names }
 ---Every name used by a route, for match() to know which names bind.
+-- One place, two spellings (2026-11-18). Immersive Travel's files name the
+-- Telvanni port both "Llothanis" (Gah Sadrith, Port Telvannis, Tel Ouada) and
+-- "Llotharis" (Alt Bosara); the routes end 258 apart. Names are compared after
+-- folding to one spelling, or the Alt Bosara routes could never bind to a
+-- cell called Llothanis -- by ship or by strider. Tamriel Rebuilt's spelling
+-- (UESP, Transport) is Llothanis.
+M.ALIAS = { llotharis = 'llothanis' }
+local function canon(n) return n and (M.ALIAS[n] or n) end
+M.canon = canon
+
 function M.knownNames(routes)
     local k = {}
-    for _, r in ipairs(routes) do k[r.from] = true; k[r.to] = true end
+    for _, r in ipairs(routes) do k[canon(r.from)] = true; k[canon(r.to)] = true end
     return k
 end
 
 function M.match(routes, origin, dest, radius, known)
     radius = radius or M.RADIUS
     known = known or M.knownNames(routes)
-    local needFrom = origin.name and known[origin.name] and origin.name or nil
-    local needTo = dest.name and known[dest.name] and dest.name or nil
+    local oName, dName = canon(origin.name), canon(dest.name)
+    local needFrom = oName and known[oName] and oName or nil
+    local needTo = dName and known[dName] and dName or nil
     local best, bestRev, bestKey, bestWhy = nil, false, nil, nil
     for _, r in ipairs(routes) do
         if #r >= 6 then
@@ -93,8 +104,8 @@ function M.match(routes, origin, dest, radius, known)
             for pass = 1, 2 do
                 local rev = pass == 2
                 local fx, fy, tx, ty = sx, sy, ex, ey
-                local fromName, toName = r.from, r.to
-                if rev then fx, fy, tx, ty, fromName, toName = ex, ey, sx, sy, r.to, r.from end
+                local fromName, toName = canon(r.from), canon(r.to)
+                if rev then fx, fy, tx, ty, fromName, toName = ex, ey, sx, sy, canon(r.to), canon(r.from) end
                 local dO = dist(fx, fy, origin.x, origin.y)
                 local dD = dist(tx, ty, dest.x, dest.y)
                 if dO <= radius and dD <= radius

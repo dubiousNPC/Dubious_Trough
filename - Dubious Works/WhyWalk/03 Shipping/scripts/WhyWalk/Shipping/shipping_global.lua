@@ -81,8 +81,17 @@ for _, r in ipairs(routes.routes) do
     end
 end
 local LIVE = {}
+-- The same routes by service (2026-11-18): a shipmaster is matched to ship
+-- routes and a therionaut to strider routes only, because the two sets share
+-- town names. A route from before services were recorded is a ship route.
+local LIVE_BY = {}
 for _, r in ipairs(routes.routes) do
-    if not r.dropped then LIVE[#LIVE + 1] = r end
+    if not r.dropped then
+        LIVE[#LIVE + 1] = r
+        local svc = r.service or 'shipmaster'
+        LIVE_BY[svc] = LIVE_BY[svc] or {}
+        LIVE_BY[svc][#LIVE_BY[svc] + 1] = r
+    end
 end
 local KNOWN = stops.knownNames(LIVE)
 
@@ -110,13 +119,54 @@ local function recordOf(actor)
     return nil
 end
 
-local function sellsShips(actor)
-    if not types.NPC.objectIsInstance(actor) then return false end
+---The service this guide sells ('shipmaster', 'riverstrider'), or nil.
+local function serviceOf(actor)
+    if not types.NPC.objectIsInstance(actor) then return nil end
     local rec = types.NPC.record(actor)
-    return rec ~= nil and db.isShipmaster(rec.class, actor.recordId)
+    return rec and db.serviceOf(rec.class, actor.recordId) or nil
+end
+
+local function sellsShips(actor)
+    return serviceOf(actor) ~= nil
 end
 
 local function meshExists(p) return vfs.fileExists(p) end
+
+-- A vessel whose body is not in vanilla (the river strider) names where to
+-- look instead of a mesh; the answer is cached for the session. Returned
+-- relative to meshes/, like the fixed meshes in shipping_db.
+local resolvedMesh = {}
+local function stripMeshes(model)
+    if not model or model == '' then return nil end
+    return (model:gsub('\\', '/'):gsub('^[Mm][Ee][Ss][Hh][Ee][Ss]/', ''))
+end
+local function resolveMesh(from)
+    if resolvedMesh[from] ~= nil then return resolvedMesh[from] or nil end
+    local found = nil
+    for _, id in ipairs(from.activators or {}) do
+        local rec = types.Activator.records[id]
+        if rec and rec.model and rec.model ~= '' then found = stripMeshes(rec.model); break end
+    end
+    if not found then
+        for _, id in ipairs(from.creatures or {}) do
+            local rec = types.Creature.records[id]
+            if rec and rec.model and rec.model ~= '' then found = stripMeshes(rec.model); break end
+        end
+    end
+    if not found and from.pattern then
+        -- one sweep, only when a strider voyage is first quoted
+        for _, list in ipairs({ types.Activator.records, types.Static.records, types.Creature.records }) do
+            for _, rec in ipairs(list) do
+                local m = rec.model
+                if m and m:lower():find(from.pattern, 1, true) then found = stripMeshes(m); break end
+            end
+            if found then break end
+        end
+    end
+    resolvedMesh[from] = found or false
+    print(TAG .. (found and ('river strider body: ' .. found) or 'no river strider body installed; the longboat sails its routes'))
+    return found
+end
 
 local function chargeFare(player, guide, amount)
     if not amount or amount <= 0 then return true end
@@ -145,14 +195,18 @@ end
 
 local vesselRecords = {}
 
-local function vesselRecord(id, v)
-    if vesselRecords[id] then return vesselRecords[id] end
+local function vesselRecord(id, v, mesh)
+    mesh = mesh or v.mesh
+    -- keyed by mesh too: a resolved body (the strider) can differ between installs
+    local key = id .. '|' .. mesh:lower()
+    if vesselRecords[key] then return vesselRecords[key] end
+    if vesselRecords[id] and mesh == v.mesh then return vesselRecords[id] end   -- saves before 2026-11-18
     local draft = types.Activator.createRecordDraft({
         name = v.name,
-        model = 'meshes/' .. v.mesh:gsub('\\', '/'),
+        model = 'meshes/' .. mesh:gsub('\\', '/'),
     })
     local record = world.createRecord(draft)
-    vesselRecords[id] = record.id
+    vesselRecords[key] = record.id
     return record.id
 end
 
@@ -312,15 +366,16 @@ local function onRequestQuote(data)
     local byDest, offered = {}, 0
     local rec = recordOf(guide)
     local gcell = guide.cell
-    if sellsShips(guide) and rec and gcell and gcell.isExterior then
+    local svc = serviceOf(guide)
+    if svc and rec and gcell and gcell.isExterior then
         local origin = { x = guide.position.x, y = guide.position.y, name = lowerName(gcell) }
         for i, d in ipairs(rec.travelDestinations or {}) do
             offered = offered + 1
             local _, dname = cellNameOf(d.cellId)
             local dest = { x = d.position.x, y = d.position.y, name = dname }
-            local r, rev, why = stops.match(LIVE, origin, dest, nil, KNOWN)
+            local r, rev, why = stops.match(LIVE_BY[svc] or {}, origin, dest, nil, KNOWN)
             if r then
-                local v = db.vesselFor(r.mount, meshExists)
+                local v = db.vesselFor(r.mount, meshExists, resolveMesh)
                 if v then
                     local toName = rev and r.from or r.to
                     byDest[i] = {
@@ -354,23 +409,30 @@ local function onRequestTravel(data)
     local d = rec and rec.travelDestinations and rec.travelDestinations[data.destIndex]
     local r = routeByIndex(data.route)
     local function abort(why) player:sendEvent(EV.ABORTED, { reason = why }) end
-    if not d or not r or not sellsShips(guide) then return abort('noroute') end
+    local svc = serviceOf(guide)
+    if not d or not r or not svc then return abort('noroute') end
 
     -- The request names a route; it must still connect THIS guide to THIS
     -- destination. An event is something anyone can send.
     local _, dname = cellNameOf(d.cellId)
-    local check, rev = stops.match(LIVE,
+    local check, rev = stops.match(LIVE_BY[svc] or {},
         { x = guide.position.x, y = guide.position.y, name = lowerName(guide.cell) },
         { x = d.position.x, y = d.position.y, name = dname }, nil, KNOWN)
     if check ~= r or rev ~= (data.reversed == true) then return abort('noroute') end
 
-    local v, vid = db.vesselFor(r.mount, meshExists)
+    local v, vid, mesh = db.vesselFor(r.mount, meshExists, resolveMesh)
     if not v then return abort('novehicle') end
     if not chargeFare(player, guide, data.price) then return abort('cannotafford') end
 
-    local prep = path.prepare(r, rev, v.turn)
+    -- A strider walks up to the dock: its route is re-ended beside the
+    -- destination, as Caravans does (2026-11-18). A ship stops where its
+    -- route was drawn, offshore, and the passenger is put on the quay.
+    local prep
+    local berthed = v.berth and path.extendTo(r, rev, d.position.x, d.position.y, nil) or nil
+    if berthed then prep = path.prepare(berthed, false, v.turn)
+    else prep = path.prepare(r, rev, v.turn) end
     local destCell = world.getCellById(d.cellId)
-    local object = world.createObject(vesselRecord(vid, v), 1)
+    local object = world.createObject(vesselRecord(vid, v, mesh), 1)
 
     session = {
         player = player, guide = guide,
@@ -387,7 +449,9 @@ local function onRequestTravel(data)
         -- them round with the hull while leaving mouse-look alone.
         riderYawApplied = player.rotation:getYaw(),
         -- Walking the deck: nil keeps the passenger pinned to slot 1.
-        deckWalk = data.deckWalk == true,
+        -- A strider has no deck to walk (IT seats its passengers): "walking"
+        -- off a body with no floor would leave the passenger behind.
+        deckWalk = data.deckWalk == true and not v.noDeck,
         vanillaHours = data.vanillaHours or 0,
         startedAt = core.getGameTime(),
         dest = { cell = (destCell and not destCell.isExterior) and destCell or '',

@@ -843,6 +843,38 @@ do
           x1 == x2 and y1 == y2)
 end
 
+-- ---------------------------------------------------------------------------
+-- RE-ENDING A ROUTE AT THE TRAVEL DESTINATION (2026-11-18)
+-- ---------------------------------------------------------------------------
+do
+    -- a straight route east, body height 2000, 20 points 1000 apart
+    local pts = {}
+    for i = 0, 19 do pts[#pts + 1] = i * 1000; pts[#pts + 1] = 0; pts[#pts + 1] = 2000 end
+    local function last(t) return t[#t - 2], t[#t - 1], t[#t] end
+    -- destination 1,500 beyond the end and 800 to the side
+    local out, info = path.extendTo(pts, false, 20500, 800, 1500)
+    local x, y, z = last(out)
+    local d = math.sqrt((x - 20500) ^ 2 + (y - 800) ^ 2)
+    check('extendTo: the route ends STANDOFF short of the destination', math.abs(d - path.STANDOFF) < 1, d)
+    check('extendTo: the new last point is at the height asked for', z == 1500, z)
+    check('extendTo: nothing trimmed when the route ends before the destination', info.trimmed == 0, info.trimmed)
+    -- a route that runs PAST the destination is trimmed at the nearest point
+    out, info = path.extendTo(pts, false, 16200, 600, 1500)
+    x, y = last(out)
+    check('extendTo: a route running past the port is trimmed, not turned back', info.trimmed == 3, info.trimmed)
+    check('extendTo: ...and still ends beside it', math.abs(math.sqrt((x - 16200) ^ 2 + (y - 600) ^ 2) - path.STANDOFF) < 1)
+    -- reversed: the destination end is the array's first point
+    out = path.extendTo(pts, true, -1200, 0, 1500)
+    x = last(out)
+    check('extendTo: a reversed route is re-ended at its travel end', math.abs(x - (-1200 + path.STANDOFF)) < 1, x)
+    check('extendTo: the result is in travel order (reversed=false from here)', out[1] == 19000, out[1])
+    -- a destination nowhere near the route's end: leave the route alone
+    check('extendTo: a destination far from the end is not reached for', path.extendTo(pts, false, 60000, 0, 0) == nil)
+    -- already within the standoff: trimmed but no new leg
+    out, info = path.extendTo(pts, false, 19100, 0, 1500)
+    check('extendTo: within the standoff, no extra leg', info.leg == 0, info.leg)
+end
+
 print(('\n%d passed, %d failed'):format(pass, fail))
 if fail > 0 then os.exit(1) end
 print('ALL PASS')

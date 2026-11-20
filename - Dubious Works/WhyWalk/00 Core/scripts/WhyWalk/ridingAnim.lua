@@ -43,7 +43,7 @@ local RIDE_PRIORITY = {
     [anim.BONE_GROUP.LeftArm]   = anim.PRIORITY.Weapon,
     [anim.BONE_GROUP.RightArm]  = anim.PRIORITY.Weapon,
 }
-local RIDE_BLEND_MASK = anim.BLEND_MASK.LowerBody + anim.BLEND_MASK.Torso
+local RIDE_BLEND_MASK = anim.BLEND_MASK.All
 
 local LOOPS = 999999
 

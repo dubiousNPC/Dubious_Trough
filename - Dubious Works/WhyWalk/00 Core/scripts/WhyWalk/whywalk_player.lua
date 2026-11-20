@@ -140,10 +140,6 @@ local function allowInteriors()
     return ridingSettings:get("ALLOW_INTERIORS") == true
 end
 
--- getCopy, not get: a table setting read in a local script comes back as
--- USERDATA from get(), so the old `type(set) ~= "table"` test was always true
--- and the player's blacklist was silently empty (suite rule, see the DED
--- review: never type(section:get(k)) == 'table').
 local function idSet(key)
     local ok, set = pcall(function() return ridingSettings:getCopy(key) end)
     if not ok or type(set) ~= "table" then return {} end
@@ -151,8 +147,6 @@ local function idSet(key)
 end
 local function blacklistedIds() return idSet("BLACKLIST_IDS") end
 
--- Lists shipped as YAML (scripts/WhyWalk/config/*.yaml), merged across every
--- file so other mods can add their own. Read once.
 local yamlLists = nil
 local function configLists()
     if yamlLists then return yamlLists end
@@ -265,13 +259,6 @@ end
 -- ---------------------------------------------------------------------------
 -- FOLLOWING THE BACK IN MOTION (2026-11-15)
 -- ---------------------------------------------------------------------------
--- The saddle is measured with the creature standing. Walking and galloping it
--- bobs, and not around the standing height: measured gaps (rider seat minus
--- back) while galloping were guar -27..+1, kagouti -25..+28 -- on average the
--- rider sank into the back. Chasing the bob frame by frame would lag it, so
--- this tracks its MEAN instead: one rendering ray under the rider every
--- FOLLOW_INTERVAL, an average over about a second, and the global script
--- eases the seat to it. Only while mounted; nothing runs otherwise.
 local FOLLOW_INTERVAL = 0.12
 local FOLLOW_TAU = 0.8          -- seconds: the averaging time
 local FOLLOW_SEND = 2           -- units of change worth telling the global
@@ -296,9 +283,6 @@ local function followTick(dt)
         followBusy = false
         if not mounted or followMount ~= m or not m:isValid() then return end
         if not (r and r.hit and r.hitObject == m and r.hitPos) then return end
-        -- the back under the rider, relative to the CREATURE's origin: not to
-        -- the rider, whose height this very correction moves (measured that
-        -- way it fed back on itself and swung +-10 around the target)
         local back = r.hitPos.z - m.position.z
         local k = math.min(1, step / FOLLOW_TAU)
         followMean = followMean and (followMean + (back - followMean) * k) or back
@@ -355,8 +339,6 @@ end
 -- ---------------------------------------------------------------------------
 -- TARGETING
 -- ---------------------------------------------------------------------------
--- Reading SharedRay issues no cast: the service already casts once per frame
--- for whoever listens. requestDistance only raises the shared ray length.
 
 if I.SharedRay and I.SharedRay.requestDistance then
     I.SharedRay.requestDistance(TUNING.freeRideRange)
@@ -395,8 +377,6 @@ local function onMounted(data)
     autoMove   = false
     followReset(data and data.mount)
 
-    -- Seeded from what is held now: an action handler fires on a CHANGE, so
-    -- W held through the climb-on would otherwise not count until re-pressed.
     local function rng(a) local ok, v = pcall(input.getRangeActionValue, a); return ok and (v or 0) > 0.5 end
     held.forward, held.back = rng('MoveForward'), rng('MoveBackward')
     held.left, held.right   = rng('MoveLeft'), rng('MoveRight')
@@ -461,23 +441,8 @@ end
 -- ---------------------------------------------------------------------------
 -- WHERE THE BACK IS
 -- ---------------------------------------------------------------------------
--- The rider sits ON the creature, fliers included. Its collision box says
--- little about where its back is (a clannfear's crest, a netch's tentacles),
--- so the drawn, animated mesh is asked instead: rendering rays straight down
--- at the saddle point and a little fore and aft, and the MIDDLE of the hits
--- on the creature itself. Not the highest: a guar's back rises into its neck
--- and a clannfear's into its crest, and the highest of three read 25-30 high
--- on both (measured 2026-11-12). The global script cannot cast rays, so the height (above
--- the creature's origin) travels in the mount request; nil when nothing was
--- hit, and the tables decide as before. (whywalk_shared.chooseSaddle)
 local BACK_PROBE = { -20, 0, 20 }
 
--- WHERE ALONG THE BACK (2026-11-15): the back is sampled nose to tail
--- (whywalk_shared.SADDLE_SEARCH.samples rays, all cast at once, so the answer
--- is one frame away, not thirteen) and whywalk_shared.saddlePointFromSamples
--- picks where the rider goes. The old three rays at a fixed point -10 from the
--- origin put the rider wherever the origin happened to be: a guar's haunches,
--- a bear's rump. Measured on 20 creatures in OpenMW 0.52.
 local function measureBack(target, mt, done)
     if not (nearby.asyncCastRenderingRay and target and target:isValid()) then return done(nil) end
     local o = target.position
@@ -513,10 +478,6 @@ end
 -- ---------------------------------------------------------------------------
 -- TAKE A SEAT (v0.44+): seated or lying, or still getting up
 -- ---------------------------------------------------------------------------
--- A press while Take a Seat holds the player is Take a Seat's (it stands you
--- up). The global script is told too, so a mount requested by event from any
--- other mod is refused while seated rather than producing "seated and
--- mounted at once" (Take a Seat docs/tickets/0010).
 local function tasBusy()
     local T = I.TakeASeat
     if not (T and T.isBusy) then return false end
@@ -553,8 +514,7 @@ local function requestMount()
     mountTarget(target, mt, free)
 end
 
--- The mount request proper, for a creature already chosen: measure the back,
--- apply the size category and the lists, ask the global script.
+-- The mount request proper, for a creature already chosen
 mountTarget = function(target, mt, free)
     measureBack(target, mt, function(measuredUp, measuredForward)
         local cat = shared.categoryFor(measuredUp or (shared.saddleFromProfile(target.recordId) or {}).up)
@@ -581,9 +541,6 @@ local function requestJump()
 end
 input.registerTriggerHandler("Jump", async:callback(requestJump))
 
--- INPUT ACTIONS, not key symbols (2026-11-15): rebound movement keys work,
--- and nothing runs per frame -- each handler fires on a change of value.
--- Run is the engine's rule: the Run action XOR the "Always run" setting.
 local omwControls = storage.playerSection('SettingsOMWControls')
 local function alwaysRun() return omwControls:get('alwaysRun') == true end
 
@@ -702,10 +659,7 @@ local function onRivalMount()
     if rivalWarned then return end
     rivalWarned = true
     print("[WhyWalk] Another riding mod (Devilish Horse/Guar Riding, or Sturdy"
-          .. " Steed) just started its own ride. WhyWalk replaces those mods"
-          .. " rather than layering on them. Running both means two mods"
-          .. " pinning one rider and fighting over the camera, which is why"
-          .. " the view will not leave first person and the rider sits wrong."
+          .. " Steed) just started its own ride."
           .. " Disable the other riding mod's .omwscripts, or disable WhyWalk.")
 end
 
@@ -734,7 +688,6 @@ return {
         [EV.DISMOUNTED]    = onDismounted,
         [EV.DISMOUNT_START] = onDismountStart,
         [EV.MOUNT_REFUSED] = onMountRefused,
-        -- Take a Seat's public events (README "For other mods")
         TakeASeat_Seated        = function() sendSeated(true) end,
         TakeASeat_StandComplete = function() sendSeated(false) end,
         [RIVAL_MOUNT_EVENTS[1]] = onRivalMount,

@@ -92,9 +92,6 @@ M.RIDE_ANIM = {
         [S.IDLE] = "ridenetch1", [S.WALK] = "ridenetch2", [S.GALLOP] = "ridenetch3",
         [S.REVERSE] = false, [S.JUMP] = false,
     },
-    -- Rider sits rather than straddles. The shipped Rideable Silt Striders mod
-    -- uses the vanilla group "vasittingfloor" for exactly this, which is a real
-    -- group and a usable stand-in until a bespoke clip exists.
     [T.SILT_STRIDER] = {
         [S.IDLE] = "vasittingfloor", [S.WALK] = "vasittingfloor",
         [S.GALLOP] = "vasittingfloor", [S.REVERSE] = false, [S.JUMP] = false,
@@ -106,15 +103,6 @@ M.FALLBACK_ANIM = HORSE_ANIM
 -- ---------------------------------------------------------------------------
 -- RIDER ANIMATION SETS, chosen per size category (2026-11-15)
 -- ---------------------------------------------------------------------------
--- "horse" and "guar" are the two straddles that ship; "sit" holds the end of
--- the bench sit-down (wwsitd2): knees forward and together, so a broad back
--- (a netch's bell, a strider's shell) is sat ON rather than straddled through.
--- Measured with forward kinematics on the shipped clips:
---     straddle (rideh1/rideg1)  pelvis 8.7 above the origin, knees 52/49 apart,
---                               feet 40/36 below it
---     sit (wwsitd2 end)         pelvis 5.8, knees 29 apart and 27 ahead,
---                               feet 33 below and 22 ahead
--- A table entry { group = ..., hold = true } is played from its end and held.
 local SIT_HOLD = { group = "wwsitd2", hold = true }
 M.ANIM_SETS = {
     horse = HORSE_ANIM,
@@ -124,28 +112,13 @@ M.ANIM_SETS = {
 }
 M.ANIM_SET_NAMES = { "horse", "guar", "sit" }
 
--- Where the rider's ORIGIN goes relative to the back, per set: the clip puts
--- the pelvis this far above the origin and the seat is ~10 below the pelvis
--- bone, so origin = back + (10 - pelvis), rounded.
 M.SEAT_LIFT = { horse = 1, guar = 1, sit = 4 }
 
--- Mount types whose own clips were VERIFIED with their riding mod. Every other
--- type's set is a placeholder that falls back, so its category decides.
 M.VERIFIED_ANIM_TYPE = { [T.HORSE] = true, [T.GUAR] = true }
 
 -- ---------------------------------------------------------------------------
 -- SIZE CATEGORIES (2026-11-15)
 -- ---------------------------------------------------------------------------
--- By the height of the back at the saddle, measured when mounting (units
--- above the creature's origin). Bands from 20 creatures measured in OpenMW
--- 0.52 on the drawn meshes:
---     tiny    < 45   scrib 31, rat 37, horker 38
---     small   < 75   shalk 45, centurion spider 52, wolf 55, clannfear 56, boar 58
---     medium  < 130  mudcrab 85, nix-hound 103, durzog 104, bear 112, guar 114, alit 129
---     large   < 250  kwama warrior 138, kagouti 146
---     huge           netch betty 323, cliff racer 327, netch bull 763, silt strider
--- Each has player-adjustable offsets and animation set (settings, "Size
--- categories"); these are the defaults.
 M.SIZE_CATEGORIES = {
     { key = "tiny",   maxBack = 45,        anim = "sit",   up = 0, forward = 0 },
     { key = "small",  maxBack = 75,        anim = "horse", up = 0, forward = 0 },
@@ -153,12 +126,6 @@ M.SIZE_CATEGORIES = {
     { key = "large",  maxBack = 250,       anim = "guar",  up = 0, forward = 0 },
     { key = "huge",   maxBack = math.huge, anim = "sit",   up = 0, forward = 0 },
 }
--- AGGRESSIVE ("Free ride" off): would this creature attack at the distance
--- you mount it from? Morrowind's own test: Fight + iFightDistanceBase -
--- fFightDistanceMultiplier x distance reaches 100 (GMSTs 20 and 0.005 by
--- default). At mounting range that is Fight >= ~81: vanilla scrib 50 and
--- guar 70 stay rideable; wolves 87, netches 80+, kagouti and alit 90 refuse.
--- (A pack guar is 0.) Pure; the caller supplies the GMSTs.
 M.AGGRESSIVE_TEST = { base = 20, mult = 0.005, threshold = 100 }
 function M.isAggressive(fight, distance, base, mult)
     if type(fight) ~= "number" then return false end
@@ -190,13 +157,6 @@ end
 -- ---------------------------------------------------------------------------
 -- WHERE ALONG THE BACK (2026-11-15)
 -- ---------------------------------------------------------------------------
--- The back is sampled nose to tail with rendering rays when mounting. The
--- rider goes where it is high and level, in the middle 60% of the drawn body,
--- not over the head or the tail: score = height - 1.5 x slope to the
--- neighbours - 0.15 x distance from the middle. Fitted on 20 creatures; it
--- picks a guar's hump (+42, back 114) where the old fixed -10 put the rider on
--- its haunches (back 100, knees in the flanks), and a clannfear's back behind
--- the frill rather than the frill.
 M.SADDLE_SEARCH = { samples = 13, window = 0.30, slopeWeight = 1.5, centreWeight = 0.15 }
 
 ---@param samples table list of { f = forward offset, z = back height or nil }, nose-to-tail order not required
@@ -273,16 +233,11 @@ M.PROFILE = {
     -- Saddle offsets VERIFIED against Devilish Guar Riding config.lua.
     [T.GUAR]     = { saddle = { forward = -10, right = 0, up = 130 },  turnRate = 2.6 },
     [T.HORSE]    = { saddle = { forward = -10, right = 0, up = 130 },  turnRate = 2.4 },
-    -- boar and nix re-tested on the vanilla meshes 2026-11-15 (bm_frost_boar
-    -- back 58 at +5; nix-hound 103 at +29). The riding mods' own creatures
-    -- are matched by record id first and keep MEASURED or authored values.
     [T.BOAR]     = { saddle = { forward = 5,   right = 0, up = 60  },  turnRate = 3.0 },
     [T.NIX]      = { saddle = { forward = 29,  right = 0, up = 105 },  turnRate = 3.2 },
     [T.STRIDENT] = { saddle = { forward = -12, right = 0, up = 150 },  turnRate = 2.2 },
     [T.KAGOUTI]  = { saddle = { forward = 39,  right = 0, up = 148 },  turnRate = 2.8 },  -- re-tested 2026-11-15: back 146 at +39
     [T.SKYRENDER]= { saddle = { forward = 0,   right = 0, up = 90  },  turnRate = 1.8, flying = true },
-    -- One height cannot serve a betty (back ~320) and a bull (~755); the
-    -- per-creature table and the measured back know which is which.
     [T.NETCH]    = { saddle = { forward = 0,   right = 0, up = 200 },  turnRate = 1.2, flying = true,
                      preferCompiled = true },
     [T.SILT_STRIDER] = {
@@ -318,22 +273,6 @@ M.TUNING = {
 -- ---------------------------------------------------------------------------
 -- MOUNTING TRANSITIONS (2026-11-12)
 -- ---------------------------------------------------------------------------
--- Getting on and off is animated with the clips in animations/*/xmounting1.kf
--- (wwvault1/2, wwmantle1-3, wwboostup: FLOW's vault/mantle/boost, adapted and
--- renamed for WhyWalk) and xdbsWWsitT1.kf (wwsitd1/2, wwsitu1/2: Take a Seat's
--- sit-down / stand-up, adapted). Blending is in the .yaml beside each .kf.
---
--- WHICH CLIP is chosen the way FLOW chooses a move: by how high the target is
--- above the player's feet, as a fraction of the player's height. FLOW's bands
--- are vault 0.18-0.58 and mantle to 0.95 (Flow/core/sensor.lua); a saddle is
--- climbed onto rather than over, so the bands here end higher:
---     rise <= 0.58 body   wwvault1   a hop onto a low back (scrib, wolf)
---     rise <= 1.10 body   wwmantle1  a climb onto a guar, a kagouti
---     above that          wwboostup  a boost onto a netch's bell
---
--- WHO MOVES THE PLAYER: whywalk_global, on the rider pin, along an arc from
--- where they stood to the saddle, over `duration`. The clip is only the body;
--- ridingAnim plays it scaled so it lasts exactly `duration`.
 M.MOUNT_TRANSITION = {
     enabled = true,
     body    = 128,   -- player height the bands are fractions of
@@ -457,24 +396,13 @@ function M.saddleFromProfile(recordId)
     return { forward = 0, right = 0, up = known.up }
 end
 
----Is this the riding mod's own creature (an exact record id), whose saddle
----and animations were authored together? Then its PROFILE saddle stands.
 function M.isAuthoredMount(recordId)
     return recordId ~= nil and M.MOUNT_TYPE_BY_RECORD[recordId:lower()] ~= nil
 end
 
--- A measured back is trusted inside these bounds (units above the origin);
--- anything else is a ray that missed the body and hit something under it.
+-- A measured back is trusted inside these bounds (units above the origin):
 M.MEASURED_SADDLE = { min = 8, max = 2000, clearance = 2 }
 
--- MEASURED BACKS (2026-11-15): where the rider goes on 20 vanilla creatures,
--- measured on the drawn meshes in OpenMW 0.52 (rendering rays nose to tail,
--- the creature standing, saddlePointFromSamples). Used when the live
--- measurement is not available (a ray that missed, first person under a
--- netch). They beat the compiled table, whose single 0.86-of-the-box fraction
--- is off by 14 units on average over these and by 58 on a clannfear, and the
--- type profiles where those were guesses (boar 95 against a measured 58,
--- kagouti 120 against 146).
 M.MEASURED_BACKS = {
     ["scrib"]            = { forward = 3,   up = 31 },
     ["rat"]              = { forward = -5,  up = 37 },

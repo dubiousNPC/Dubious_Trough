@@ -263,9 +263,6 @@ local function doDismount(reason, landing)
     session = nil
 end
 
--- Players Take a Seat currently holds (seated, lying or still getting up),
--- reported by the player script from Take a Seat's own events. Not saved: the
--- player script re-reports after every load.
 local seatedPlayers = {}
 
 local function onPlayerSeated(data)
@@ -284,10 +281,6 @@ local function onRequestMount(data)
         return
     end
 
-    -- Barred BEFORE blacklisted: isBlacklisted() is also true for every
-    -- compiled `ride = false` creature, and checked first it returned in
-    -- silence, so no caller ever got WhyWalk_MountRefused (measured
-    -- 2026-11-12: dremora, skeleton, golden saint, 0 of 3 events).
     local record = types.Creature.objectIsInstance(mount)
         and types.Creature.record(mount) or nil
     local barred, why = shared.barredFromRiding(mount.recordId, record)
@@ -304,9 +297,7 @@ local function onRequestMount(data)
         return
     end
 
-    -- "Free ride" off: an aggressive creature will not carry you -- one that
-    -- would attack at this distance by Morrowind's own Fight test
-    -- (whywalk_shared.isAggressive). Whitelisted creatures are exempt.
+    -- "Free ride" off:
     if data.allowAggressive == false and data.whitelisted ~= true then
         local ok, fight = pcall(function() return types.Actor.stats.ai.fight(mount).modified end)
         local base = tonumber(core.getGMST('iFightDistanceBase'))
@@ -321,12 +312,6 @@ local function onRequestMount(data)
     local mountType = data.mountType or shared.getMountType(mount.recordId)
     local freeRide  = data.freeRide == true or mountType == nil
     if freeRide and not TUNING.freeRideEnabled then return end
-    -- EVERY creature is steered now (2026-11-15), not only the typed ones: a
-    -- wolf or a bear ridden "free" kept its own AI and ignored W, AutoMove
-    -- and Run. An unknown creature still needs freeRideEnabled to be ridden
-    -- at all; once on, it takes the controller with the default profile.
-    -- Fliers included (altitude on Sneak / Run, p37z-style), so a cliff racer
-    -- no longer flies off on its own with the rider aboard.
     local flies = record and record.canFly == true
     freeRide = false
 
@@ -339,8 +324,6 @@ local function onRequestMount(data)
 
     local saddle, source = shared.chooseSaddle(mount.recordId, mountType, data.measuredUp,
         shared.saddleFromProfile(mount.recordId),
-        -- the box only when nothing was measured: reading it logged a "no mount
-        -- profile" line on every mount even though the measurement won
         (not mountType and data.measuredUp == nil) and shared.saddleFromBoundingBox(mount) or nil,
         data.measuredForward, data.fit)
     session.profile.saddle = saddle
@@ -350,8 +333,7 @@ local function onRequestMount(data)
     session.category, session.animSet, session.flies = data.category, data.animSet, flies
     attachMountScript(mount, freeRide, player, session.profile, flies)
 
-    -- Climb on: the player is carried from where they stand to the saddle
-    -- over the transition clip (MOUNT TRANSITIONS in whywalk_shared).
+    -- Climb on:
     local transition = nil
     if shared.MOUNT_TRANSITION.enabled and data.transition ~= false then
         local target = saddlePosition(mount.position, mount.rotation:getYaw(), saddle)
@@ -378,8 +360,6 @@ local function onRequestMount(data)
     end
 end
 
--- Climb off: carried from the saddle to the ground beside the mount over the
--- dismount clip, then put down exactly where an instant dismount puts you.
 local function onRequestDismount(data)
     local s = session
     if not s then return end
@@ -399,11 +379,6 @@ local function onRequestDismount(data)
 end
 
 
--- The player script's running average of the back's height under the rider
--- (above the creature's origin) while riding. The seat follows the change
--- from the height measured when mounting, easing at SEAT_EASE units/second so
--- a correction is never a jump, and capped so an odd ray cannot throw the
--- rider off.
 local SEAT_EASE = 40
 local SEAT_CORRECTION_MAX = 40
 local function onSeatBack(data)
@@ -413,8 +388,6 @@ local function onSeatBack(data)
     s.seatTarget = math.max(-SEAT_CORRECTION_MAX, math.min(SEAT_CORRECTION_MAX, data.back - s.baseBack))
 end
 
--- The mount was asked to walk and did not (whywalk_mount.checkStall): the
--- seat moves back STALL_STEP, up to STALL_MAX in all. Logged once per ride.
 local STALL_STEP, STALL_MAX = 8, 32
 local function onMountStalled(data)
     local s = session
@@ -449,22 +422,6 @@ end
 -- ---------------------------------------------------------------------------
 -- THE PER-FRAME HANDLER
 -- ---------------------------------------------------------------------------
-
--- THE PIN'S MWSCRIPT GLOBALS ARE IN THE SAVE (2026-11-12).
---
--- `whywalk_active` and the target coordinates are ordinary MWScript globals,
--- so a save taken while anything held the pin stores active = 1, and the
--- compiled WhyWalkRiderPin script goes on SetPos-ing the player to that
--- target after the load, every frame, forever. Nothing on the Lua side can
--- release it: the owner that took the pin is not persisted, so release()
--- from it is a no-op. Measured with WhyWalk Shipping: a save at sea, loaded,
--- reported arrival and teleported the player to Gnaar Mok, and the pin put
--- them straight back over the water 45,551 units away. Caravans' "loading
--- aborts the journey and puts you down" has the same hole.
---
--- So the first frame after a load clears it, unless a ride resumed and took
--- the pin again in the meantime. Not in onLoad itself: the player whose
--- globals these are is not guaranteed to exist yet there.
 local clearPinAfterLoad = false
 
 local function onUpdate(dt)
@@ -490,9 +447,6 @@ local function onUpdate(dt)
 
     if core.isWorldPaused() or dt <= 0 then return end
 
-    -- The controller starts BEFORE the climb, not after it: until START the
-    -- creature runs its own AI, and a cliff racer flew off (3112 u/s on the
-    -- arc) and a netch wandered while the rider was still climbing on.
     if pendingStart then
         local st = pendingStart
         pendingStart = nil
