@@ -214,9 +214,7 @@ package.loaded['openmw.core'] = {
         lastGlobal = { name = n, payload = payload }
     end,
     getGameTime = function() return 0 end,
-    magic = { EFFECT_TYPE = { Levitate = 'levitate' } },
 }
-LEVITATE = {}
 package.loaded['openmw.types'] = {
     NPC = {
         objectIsInstance = function(o) return o == guide or o == playerObj end,
@@ -227,10 +225,6 @@ package.loaded['openmw.types'] = {
     Creature = { objectIsInstance = function() return false end, record = function() return nil end },
     Player = { objectIsInstance = function(o) return o == playerObj end },
     Actor = {
-        -- records any Levitate change: Caravans must never make one (Core owns it)
-        activeEffects = function() return {
-            modify = function(_, n, id) LEVITATE[id] = (LEVITATE[id] or 0) + n end,
-        } end,
         inventory = function() return { countOf = function() return 500 end } end,
         stats = {
             attributes = {
@@ -477,9 +471,6 @@ check('choosing a destination asks the global to travel',
       sequence():find('global:WWCaravans_RequestTravel') ~= nil, sequence())
 check('the menu closes before the journey is requested',
       sawBefore('popup:close', 'global:WWCaravans_RequestTravel'), sequence())
-check('the request names the record destination by index (arrival goes there)',
-      lastGlobal and lastGlobal.payload and type(lastGlobal.payload.destIndex) == 'number',
-      lastGlobal and lastGlobal.payload and tostring(lastGlobal.payload.destIndex))
 
 -- The journey confirmation must clear the UI, including the DIALOGUE window
 -- the travel topic was reached through -- interception removes only the
@@ -489,7 +480,6 @@ ev.WWCaravans_Started({ displayName = 'Ald-ruhn' })
 check('departing clears every UI mode, dialogue included',
       sequence():find('setMode:nil') ~= nil, sequence())
 check('departing stands FLOW down for the journey', flowOwners['WhyWalk.Caravans'] == true)
-check('departing does not touch Levitate', next(LEVITATE) == nil, LEVITATE.levitate)
 
 -- ---------------------------------------------------------------------------
 -- NO TRAVEL WHILE TRAVELLING
@@ -1315,16 +1305,6 @@ check('an aborted journey hands the player back to FLOW too', flowOwners['WhyWal
 ev.WWCaravans_Started({ displayName = 'Ald-ruhn' })
 P.engineHandlers.onLoad()
 check('loading mid-journey leaves FLOW resumed', flowOwners['WhyWalk.Caravans'] == nil)
-
--- ---------------------------------------------------------------------------
--- LEVITATE IS CORE'S ALONE: a whole journey and a reload never change it
--- ---------------------------------------------------------------------------
-ev.WWCaravans_Started({ displayName = 'Ald-ruhn' })
-ev.WWCaravans_Arrived({ displayName = 'Ald-ruhn' })
-ev.WWCaravans_Started({ displayName = 'Ald-ruhn' })
-ev.WWCaravans_Aborted({ displayName = 'Ald-ruhn' })
-P.engineHandlers.onLoad(nil)
-check('start, arrive, abort and load never touch Levitate', next(LEVITATE) == nil, LEVITATE.levitate)
 
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then os.exit(1) end

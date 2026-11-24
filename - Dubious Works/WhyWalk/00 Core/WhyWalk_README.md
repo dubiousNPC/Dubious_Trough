@@ -292,6 +292,26 @@ would put one policy in two places and leave them to drift.
   with `get()` in a local script is userdata, and the `type() == "table"`
   check returned an empty list every time. It is read with `getCopy` now.
 
+### Tamed creatures (2026-11-24)
+
+With **Lua Beast Tamer** installed:
+
+- A creature you have tamed is exempt from the "Free ride" off test, like one
+  on "Always ride these creatures". Tamer already sets a tamed creature's
+  Fight to 10, which passes the test anyway; the exemption is what keeps a
+  tamed creature rideable when a spell or another mod raises its Fight.
+- **"Only tamed creatures"** (Riding settings, off by default): with Free ride
+  off, only tamed creatures (and whitelisted ones) carry you. A wild creature
+  refuses however docile, with its own message. Without a taming mod the
+  setting does nothing, rather than refusing everything.
+- **Activate mounts; Sneak + Activate is Tamer's order** (wait / follow).
+  Both mods read the same Activate press. WhyWalk stays out of a Sneak +
+  Activate on a tamed creature. Tamer has to stay out of a plain one: it
+  needs one check, `I.WhyWalk.claimsActivate(obj)` (Compatibility, below).
+  Without it, mounting a tamed creature also tells it to wait, and the
+  dismount tells it to follow again.
+- Tamed is read from `I.Tamer.isTamed(obj)` (Tamer's player interface, v1).
+
 ### Placeholders
 
 Group names outside horse and guar are **placeholders**. So are the three
@@ -456,6 +476,14 @@ riding: 1). Recorded in the save and undone on load.
 
 **Mounting is animated.** Look at a creature and press Activate. The player climbs onto it instead of appearing in the saddle.
 
+**After the dismount the creature gets its AI back** (fixed 2026-11-24). The
+mount script switches the creature's AI off for the ride and back on when told
+to stop. It used to be removed in the same call that told it to stop, and an
+event to a local script arrives a frame later, so the stop never arrived: every
+creature ever ridden stood still for good afterwards (a wolf no longer fought,
+a tamed creature no longer followed). The script is now removed a few frames
+after the stop (`whywalk_global.detachMountScript`; `tools/test_mountlifecycle.lua`).
+
 1. **Where the saddle is.** The player script casts three rendering rays (they hit the drawn, animated mesh, not the collision box) straight down at the saddle point and 20 units either side of it. It takes the middle of the three hits on the creature and sends that height in the mount request. Riders sit **on top of every creature, fliers included**: a netch's bell, not among its tentacles.
 2. **Which clip.** The height of the saddle above the player's feet, as a fraction of the player's height (128), picks the clip. These are FLOW's bands, ending a little higher because a saddle is climbed onto rather than over.
 
@@ -607,6 +635,16 @@ The yield comes before the control lock is taken and the resume after it is
 released, because the movement override is one flag shared by every mod.
 `tools/test_riderflow.lua` checks the order. Without FLOW installed nothing
 changes.
+
+**Lua Beast Tamer**: tamed creatures can be ridden with Free ride off, and
+optionally only they (*Tamed creatures*, above). Tamer's Activate order needs
+one line to skip the presses WhyWalk takes:
+
+    if I.WhyWalk and I.WhyWalk.claimsActivate and I.WhyWalk.claimsActivate(obj) then return end
+
+`I.WhyWalk` (player, v1): `isMounted()`, `claimsActivate(obj)` (true while
+riding, or when a press at `obj` now would mount it; synchronous, so handler
+order does not matter), `isTamed(obj)`.
 
 The mount records from the Boar, Nix, Strident and Sky Render riding ESPs are
 recognised, so those creatures work as WhyWalk mounts if their ESPs are loaded.

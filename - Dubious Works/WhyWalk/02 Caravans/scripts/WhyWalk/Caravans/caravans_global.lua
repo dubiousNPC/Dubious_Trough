@@ -527,12 +527,7 @@ local function finishJourney(s)
         -- same reasoning as Boats' dismount, which stopped using a heightmap
         -- because a heightmap knows nothing about what is placed on it.
         local px, py, pz = s.lastX, s.lastY, s.lastZ
-        if arrived and s.dest then
-            -- Exactly where fast travel puts you: the record's position and
-            -- facing, in its cell. The record point is ~93 above the floor and
-            -- the player settles onto it, as vanilla travel does.
-            s.player:teleport(s.dest.cell, s.dest.pos, { rotation = s.dest.rot })
-        elseif px then
+        if px then
             s.player:teleport(worldspaceOf(s),
                 util.vector3(px, py, bodyOrigin(s, pz)),
                 { onGround = true })
@@ -555,18 +550,6 @@ local function finishJourney(s)
     if DEBUG then
         print('[WhyWalk Caravans] journey ended: ' .. tostring(reason))
     end
-end
-
--- Measured in OpenMW 0.52 at the Balmora and Vivec strider ports and two
--- quays: a travel record's point is 92-106 above the floor it settles onto.
-local RECORD_ABOVE_FLOOR = 93
-
----The record that carries travelDestinations, for an NPC or a creature guide.
-local function travelRecordOf(guide)
-    if not (guide and guide:isValid()) then return nil end
-    if types.NPC.objectIsInstance(guide) then return types.NPC.record(guide) end
-    if types.Creature.objectIsInstance(guide) then return types.Creature.record(guide) end
-    return nil
 end
 
 local function onRequestTravel(data)
@@ -596,32 +579,6 @@ local function onRequestTravel(data)
     if not recordId then
         player:sendEvent(EV.ABORTED, { reason = 'novehicle', destination = toKey })
         return
-    end
-
-    -- WHERE FAST TRAVEL WOULD HAVE PUT YOU (2026-11-18): the destination the
-    -- caravaner's record names, by the index the menu row carried. It must
-    -- resolve to the same stop as `to`, or the request is about some other
-    -- place and the route is left as it is. The route is re-ended beside it
-    -- (caravans_path.extendTo), with the howdah level with the drop-off: the
-    -- record point is RECORD_ABOVE_FLOOR over the floor the player stands on.
-    local dest = nil
-    local grec = travelRecordOf(guide)
-    local d = grec and grec.travelDestinations and data.destIndex
-        and grec.travelDestinations[data.destIndex] or nil
-    if d and stops.at(STOP_CENTRES, d.position.x, d.position.y) == toKey then
-        local dcell = world.getCellById(d.cellId)
-        dest = { cell = (dcell and not dcell.isExterior) and dcell or '',
-                 pos = d.position, rot = d.rotation }
-        local slot = v.slots and v.slots[1]
-        local z = d.position.z - RECORD_ABOVE_FLOOR - (slot and slot.z or 0) + (v.bodyOffset or 0)
-        local ext, info = path.extendTo(points, reversed, d.position.x, d.position.y, z)
-        if ext then
-            points, reversed = ext, false
-            if DEBUG then
-                print(string.format('[WhyWalk Caravans] route re-ended at the destination: %d points trimmed, %.0f leg (gap was %.0f)',
-                    info.trimmed, info.leg, info.gap))
-            end
-        end
     end
 
     -- Charged BEFORE anything is spawned or moved, so a player who cannot
@@ -671,8 +628,6 @@ local function onRequestTravel(data)
         -- Where the vehicle last was, so endJourney can put the player down
         -- even if the journey is aborted mid-route.
         lastX = nil, lastY = nil, lastZ = nil,
-        -- The fast-travel destination: where an ARRIVAL puts the player.
-        dest = dest,
         -- The player's setting wins over the profile default, clamped to
         -- something that still looks like travel.
         speed = math.max(100, tonumber(data.speed) or v.speed),

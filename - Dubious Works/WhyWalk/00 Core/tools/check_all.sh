@@ -24,5 +24,6 @@ python3 -I tools/luarun.py tools/test_mountcontrols.lua
 python3 -I tools/luarun.py tools/test_riderflow.lua
 python3 -I tools/luarun.py tools/test_transitions.lua
 python3 -I tools/luarun.py tools/test_fit.lua
+python3 -I tools/luarun.py tools/test_mountlifecycle.lua
 # Regenerating whywalk_creatures.lua needs the compiled profile; see CREATURES.md
 python3 -I tools/gen_creatures.py tools/creatures_all.csv > /dev/null

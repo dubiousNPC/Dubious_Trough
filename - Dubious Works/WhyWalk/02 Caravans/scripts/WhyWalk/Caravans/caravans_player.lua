@@ -327,7 +327,6 @@ local function buildRows(guide, byDest)
                 id = 'dest:' .. key,
                 text = string.format('%s  -  %d gp', display, price),
                 key = key,
-                destIndex = i,   -- which record destination: where arrival puts you
                 price = price,
                 affordable = price <= gold,
                 length = info.length,
@@ -354,7 +353,6 @@ local function beginJourney(guide, fromKey, row)
         service = 'caravaner',
         from = fromKey,
         to = row.key,
-        destIndex = row.destIndex,
         price = row.price,
         vanillaHours = hours,
         speed = travelSpeed(),

@@ -130,7 +130,19 @@ riding_freeride_description: |-
   distance you mount them from, by Morrowind's own rule (their Fight rating
   plus the closeness bonus reaching 100). In the vanilla game that is wolves,
   netches, kagouti, alit, cliff racers; a guar or a scrib still carries you.
-  Creatures on "Always ride these creatures" are exempt.
+  Creatures on "Always ride these creatures" are exempt, and so are creatures
+  you have tamed with Lua Beast Tamer.
+
+riding_tamedonly_name: "Only tamed creatures"
+riding_tamedonly_description: |-
+  Needs Lua Beast Tamer; without it this does nothing.
+
+  With "Free ride" off, only creatures you have tamed will carry you (and
+  those on "Always ride these creatures"). Wild creatures refuse, however
+  docile.
+
+  Activate on a tamed creature mounts it. Sneak + Activate leaves it to Lua
+  Beast Tamer (its wait / follow order).
 
 riding_categories_name: "Rideable sizes"
 riding_categories_description: |-
@@ -157,6 +169,8 @@ inverted: "Run climbs, Sneak dives"
 
 msg_category_off: "You have switched off riding {size} creatures. Change that in WhyWalk's settings."
 msg_aggressive_refused: "It will not carry you. Turn on Free ride in WhyWalk's settings to ride aggressive creatures."
+msg_aggressive_refused_tame: "It will not carry you. Tame it first, or turn on Free ride in WhyWalk's settings."
+msg_untamed_refused: "Only a tamed creature will carry you. Change that in WhyWalk's settings."
 
 # --- Size categories -----------------------------------------------------
 sizes_group_name: "Size categories"

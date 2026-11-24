@@ -119,49 +119,6 @@ A route sailed in its authored direction beats one sailed backwards. A route mis
 
 ---
 
-## The river strider (2026-11-18)
-
-Tamriel Rebuilt's **therionauts** (class `T_Mw_RiverstriderService`) carry passengers between the Telvanni isles on a river strider. Immersive Travel's 8 strider routes are imported alongside the ship routes, and the strider is a vessel here:
-- its routes run at water level like the sea routes;
-- IT gives it the longboat's offset.
-
-Between them, those 8 routes, sailed in either direction, cover all 14 strider destinations UESP lists.
-
-**Its own service.** Each route records the service that sails it (`service = "shipmaster" | "riverstrider"`), and a guide is matched only to routes of their own service. The two sets share town names: Port Telvannis – Llothanis is both a ship and a strider route. A named NPC in `SERVICE.npcs` wins over their class, as IT's `override_npc` does.
-
-**Its body is looked up, not shipped.** TR's adult riverstriders are immobile placed bodies, and its creature record (`T_Mw_Fau_JuvenileRiverS`) is not implemented, so IT supplies its own `a_riverstrider` object in its plugin. The first strider quote of a session looks, in order, for:
-1. that object (IT's plugin loaded);
-2. TR's creature;
-3. any loaded model named `riverstrider`.
-
-The log says which (`river strider body: …`). With none, the longboat sails the strider's routes.
-
-**It berths.** A strider walks up to the dock: its route is re-ended 300 short of the destination, the same `extendTo` as Caravans uses. Ships do not; they stop where their routes were drawn, offshore (a median 2,053 units out), and the passenger is put on the quay.
-
-**The passenger stands on the body.** Measured on IT's `a_riverstrider` (its addon and `tr\cr\a_riverstrider_rot.nif`) with raycasts in the engine:
-
-| | IT's number | the body's surface there | used |
-|---|---|---|---|
-| front seat (0, 390) | z 196 | 143 (the neck) | **143** |
-| guide (0, 533) | z 51 | 196 (the head) | **196** |
-
-IT's seat held the passenger 53 units in the air: never on the ground, so the engine counted the whole voyage as one fall, and the berthing leg set them down on the dock as a fall landing (14.8 damage and a knockdown). Standing on the neck they are on the ground every frame (1,677 of 1,677) and berthing is clean. The body faces +Y in the engine; its centre line is x +45; slots 2–6 are IT's, unmeasured (Shipping seats one passenger).
-
-**It seats its passengers.** IT seats strider passengers, and a strider body has no deck to walk. "Walking" off a body with no floor would leave you behind. *Walk the deck* is ignored on a strider: you stay in the seat.
-
-**Tested** in vanilla with IT's addon and body loaded, and stand-ins for TR:
-- a shipmaster mapped to the strider service;
-- one strider route copied from Ebonheart → Hla Oad;
-
-Result: `river strider body: tr/cr/a_riverstrider_rot.nif`; the strider berthed 300 from the quay, the passenger stayed on the neck and was put down on the fast-travel point; no damage, no knockdown, Levitate untouched.
-
-**One place, two spellings.** IT's files name the same port "Llothanis" and "Llotharis" (258 units apart). Names are compared after folding to Llothanis, TR's spelling (`shipping_stops.ALIAS`). Before this, the Alt Bosara routes could not bind to a cell of that name, by ship or by strider.
-
-**Against Tamriel Rebuilt (TR_Mainland 26.11, Tamriel_Data 26.08), 2026-11-19.** Shipping's matcher run on every shipmaster and therionaut in the full load order, and 18 voyages sailed in the engine with the real guides:
-- **Therionauts (16).** The 8 in the Telvanni north have 18 destinations; **12 bind to IT's routes**, all on water for their whole length and their berthing legs (TR's heightmap, every 64 units). In the engine all 12 berthed 300 from the fast-travel point, the passenger on the ground every frame, put down on the point, no damage. The other 6 north (Llothanis → Tel Mothrivra, Port Telvannis → Alt Bosara and → Necrom, Alt Bosara → Port Telvannis, Tel Mothrivra → Llothanis) and all 28 destinations of the 8 southern therionauts (Narsis, Almas Thirr, Hlan Oek, Othmura, Idathren, Ald Iuval, Hlerynhul, Maar-Bani Crossing) have no IT route: *Other destinations* gives them vanilla travel. IT's Tel Ouada → Llothanis strider route has no customer in TR 26.11.
-- **TR shipmasters.** 37 of 76 destinations bind; 6 sailed in the engine, all clean.
-- **Routes over TR land.** 11 of 148 cross land; the bad ones are **Helnim / Marog → Darvonis** (10,149 units over land, ground up to 3,507) and **Helnim ↔ Old Ebonheart** (9,638, up to 1,601), with Helnim → Marog (3,399, up to 1,008). Two of them have customers (Helnim → Darvonis; Darvonis → Helnim, sailed reversed): the hull passes through the hills. The rest are sandbars under 165.
-
 ## Settings
 
 Under **Shipping** on the WhyWalk page:

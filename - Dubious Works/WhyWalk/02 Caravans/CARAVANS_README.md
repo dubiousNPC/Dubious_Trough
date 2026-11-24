@@ -145,22 +145,6 @@ Two events per journey. Nothing per frame.
 
 ---
 
-## Arriving where fast travel would have put you (2026-11-18)
-
-Immersive Travel's routes end where its author stopped drawing, not at the travel destination. On vanilla data, a route's last point is a median 1,409 units (up to 2,916) from the point the caravaner's record names. The player used to be put on the ground there: at Balmora, 961 units below the strider port, in the street under it, facing the wrong way.
-
-Now:
-- **The menu row carries the destination's index** in the caravaner's record (`destIndex` in `WWCaravans_RequestTravel`), as Shipping's already did. The global checks that it resolves to the same stop as `to`.
-- **The route is re-ended beside it** (`caravans_path.extendTo`). The tail is trimmed at the point nearest the destination, so a route that runs past the port never turns back on itself. One leg is then added that stops `STANDOFF` (300) short, with the howdah level with the drop-off floor. Vanilla parks its striders 300–550 units beside the port.
-- **On arrival the player is put down on the exact record point,** facing the record's way, in its cell, and settles onto the platform as vanilla travel does (the record point is about 93 above the floor).
-
-| | before | now (OpenMW 0.52) |
-|---|---|---|
-| Seyda Neen → Balmora | 1,145 from the fast-travel point, 961 below it, facing 161° off | 9 from it, on the port floor, facing as the record |
-| Seyda Neen → Vivec | 1,120 from it, 1,170 below, 128° off | 8 from it, on the platform, as the record |
-
-An abort (X) still puts the player down where the strider is, on the ground.
-
 ## Ending a journey takes a frame of its own
 
 An object can be teleported once per frame. The teardown teleports all three

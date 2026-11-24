@@ -40,12 +40,18 @@ local turnRate = 2.6      -- radians/sec at full steer, from the mount profile
 
 local jumpPending = false
 
+-- FLIERS (2026-11-15), after p37z: altitude by pitching the flier, which the
+-- engine then flies along. climb is -1 (descend), 0, 1 (climb), from the
+-- rider's keys. With no throttle a climb or descent still moves the flier
+-- slowly forward, so it can rise and sink in place-ish.
 local flies = false
 local climb = 0
 local CLIMB_PITCH = math.rad(35)     -- nose up/down while climbing/descending under way
 local HOVER_PITCH = math.rad(70)     -- ...and with no throttle: mostly straight up/down
 local PITCH_RATE  = math.rad(90)     -- per second toward the target pitch
 local HOVER_DRIVE = 1.0              -- movement while climbing with no throttle
+-- The engine's pitch sign for an actor: measured (see the report), positive
+-- pitches the nose DOWN, as for the player camera.
 local PITCH_SIGN = -1
 
 local rider = nil
@@ -81,11 +87,18 @@ local function currentState()
     return STATE.WALK
 end
 
+-- STALL (2026-11-15): with the rider sat ahead of a small creature's centre,
+-- the creature walks into the rider's own collision box and barely moves
+-- (frost boar: 1-16 u/s on W with the rider at +5, 85 with the rider at -8;
+-- galloping pushes through). When the creature is asked to walk and does not,
+-- the global script is told and moves the seat back a little.
 local STALL_TIME = 0.35
 local STALL_FRACTION = 0.3
 local stallFor, stallReported = 0, 0
 local lastPos = nil
 
+-- Speed from the position, not getCurrentSpeed: that is the speed the actor is
+-- TRYING to move at, and reads the full walk speed while it stands still.
 local function checkStall(dt)
     local pos = self.position
     local prev = lastPos

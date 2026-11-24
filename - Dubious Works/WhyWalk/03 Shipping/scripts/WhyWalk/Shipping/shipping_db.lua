@@ -126,93 +126,30 @@ M.VESSEL = {
     },
 }
 
--- THE RIVER STRIDER (2026-11-18). Tamriel Rebuilt's therionauts (class
--- T_Mw_RiverstriderService) ride the Telvanni waterways on a strider that
--- wades the route at water level -- a vessel here, not a caravan: the route
--- points are at z 0 like the sea routes, and IT gives it the longboat's offset
--- of 74. The body is IT's own `a_riverstrider` activator (immersivetravel
--- .omwaddon, model tr\cr\a_riverstrider_rot.nif); TR's adult riverstriders are
--- placed, immobile bodies and its creature record (T_Mw_Fau_JuvenileRiverS) is
--- "not implemented" (UESP). The mesh is looked up when a voyage starts
--- (`meshFrom`, see vesselFor): IT's object if its addon is loaded, else a TR
--- riverstrider model, else the longboat.
---
--- MEASURED on IT's body (2026-11-18, raycasts in the engine, origin at water
--- + 74): it faces +Y (the root bone's own keys do not turn it round); the
--- shell's hump peaks at 410 over y -100..50, the neck is at 130-190 over
--- y 200-400, the head at 180-235 over y 500-600. The passenger (slot 1) and
--- the guide stand ON the body, so the engine sees them on the ground the
--- whole voyage (1677 of 1677 frames) and nothing accumulates as a fall:
---   * slot 1: IT's z 196 was 53 above the neck; now the neck's surface, 143.
---   * guide:  IT's z 51 was 145 inside the head; now the head's surface, 196.
---   * slots 2-6 are IT's, unmeasured (Shipping seats one passenger); 3 and 4
---     sit on the shell's steep sides, and the body's centre line is x +45.
--- `berth`: a strider walks up to the dock, so its route is re-ended beside
--- the destination (shipping_path.extendTo, as Caravans). With the passenger
--- in mid-air (IT's seat) that berthing leg set them down on the dock as a
--- fall landing (14.8 damage, a knockdown); standing on the body, none.
-M.VESSEL.riverstrider = {
-    name       = 'River Strider',
-    mesh       = nil,
-    meshFrom   = {
-        activators = { 'a_riverstrider' },                       -- Immersive Travel's plugin
-        creatures  = { 't_mw_fau_juvenilerivers' },              -- Tamriel_Data
-        pattern    = 'riverstrider',                             -- any TR model so named
-    },
-    fallback   = 'longboat',
-    unmeasured = false,          -- slot 1 and the guide measured on IT's body
-    berth      = true,
-    noDeck     = true,           -- seated for the voyage: IT seats strider passengers
-    yawOffset  = 0,
-    bodyOffset = -74,            -- IT a_riverstrider offset 74
-    sway       = 4,              -- IT sway
-    speedScale = 1.0,
-    turn       = { RADIUS = 2500, MAX_DEV = 400, MAX_ARC = math.rad(179) },
-    turnRate   = math.rad(30),   -- IT turnspeed 30, as the silt strider
-    accel      = 300,
-    -- IT's slots: [1] the front seat (IT animates it idle5, VA_sitting.nif),
-    -- measured; the rest IT's numbers, for passengers to come.
-    slots = {
-        { x = 0,    y = 390,  z = 143 },   -- MEASURED: the neck's surface (IT had 196, 53 above it)
-        { x = 0,    y = 611,  z = 236 },
-        { x = -271, y = -365, z = 50 },
-        { x = 271,  y = -365, z = 50 },
-        { x = 0,    y = 240,  z = 153 },
-        { x = 0,    y = -543, z = 108 },
-    },
-    guideSlot  = { x = 0, y = 533, z = 196 },   -- MEASURED: the head's surface (IT had 51, inside the body)
-    sound      = 't_sndcrea_riverstrider1',   -- IT; played only if the record exists
-}
-
 -- Immersive Travel's mount ids, as the route file records them.
 M.MOUNT = {
-    a_de_ship      = 'de_ship',
-    a_longboat     = 'longboat',
-    a_telvboat     = 'telvboat',
-    a_riverstrider = 'riverstrider',
+    a_de_ship  = 'de_ship',
+    a_longboat = 'longboat',
+    a_telvboat = 'telvboat',
 }
 
 ---The vessel definition for a route's IT mount id, following `fallback` when
 ---`exists(mesh)` says the mesh is not installed. `exists` is passed in so this
----stays pure; nil means "assume present". A vessel with `meshFrom` instead of
----a fixed mesh asks `resolve(meshFrom)` for one (the global looks in the
----loaded records); nil from it means "not installed".
----@return table|nil vessel, string|nil id, string|nil mesh
-function M.vesselFor(mountId, exists, resolve)
+---stays pure; nil means "assume present".
+---@return table|nil vessel, string|nil id
+function M.vesselFor(mountId, exists)
     local id = mountId and M.MOUNT[mountId:lower()] or 'longboat'
     local seen = {}
     while id and not seen[id] do
         seen[id] = true
         local v = M.VESSEL[id]
-        if not v then return nil, nil, nil end
-        local mesh = v.mesh
-        if not mesh and v.meshFrom then mesh = resolve and resolve(v.meshFrom) or nil end
-        if mesh and (not exists or exists('meshes/' .. mesh:gsub('\\', '/'):lower())) then
-            return v, id, mesh
+        if not v then return nil, nil end
+        if not exists or exists('meshes/' .. v.mesh:gsub('\\', '/'):lower()) then
+            return v, id
         end
         id = v.fallback
     end
-    return nil, nil, nil
+    return nil, nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -225,27 +162,17 @@ end
 -- IT's list also has "nireli faris", which matches nobody: the vanilla id is
 -- `nireli farys`, and she is a Shipmaster by class anyway. Both spellings are
 -- kept so a mod that adds the misspelt id is still served.
--- Classes map to the SERVICE whose routes they sail (2026-11-18): a guide is
--- matched only to routes of their own service, because the ship and strider
--- sets share town names.
 M.SERVICE = {
-    classes = { shipmaster = 'shipmaster', t_mw_riverstriderservice = 'riverstrider' },
-    npcs = { ['rindral dralor'] = 'shipmaster', ['daynas darys'] = 'shipmaster',
-             ['nireli faris'] = 'shipmaster', ['nireli farys'] = 'shipmaster' },
+    classes = { shipmaster = true },
+    npcs = { ['rindral dralor'] = true, ['daynas darys'] = true,
+             ['nireli faris'] = true, ['nireli farys'] = true },
 }
 
----Which service this guide sells, or nil: 'shipmaster' or 'riverstrider'.
----`classId` and `recordId` as the engine reports them; case-insensitive.
-function M.serviceOf(classId, recordId)
-    -- a named NPC is more specific than a class, and wins (IT's override_npc)
-    local s = recordId and M.SERVICE.npcs[recordId:lower()]
-    if s then return s end
-    return classId and M.SERVICE.classes[classId:lower()] or nil
-end
-
----Does this guide sell SHIP travel (a shipmaster, not a therionaut)?
+---Does this guide sell SHIP travel? `classId` and `recordId` as the engine
+---reports them; compared case-insensitively.
 function M.isShipmaster(classId, recordId)
-    return M.serviceOf(classId, recordId) == 'shipmaster'
+    if classId and M.SERVICE.classes[classId:lower()] then return true end
+    return recordId ~= nil and M.SERVICE.npcs[recordId:lower()] == true
 end
 
 -- ---------------------------------------------------------------------------
