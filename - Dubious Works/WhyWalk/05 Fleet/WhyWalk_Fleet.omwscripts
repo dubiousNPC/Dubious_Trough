@@ -1,0 +1,18 @@
+# WhyWalk Fleet -- own ships and sail them yourself (phase 1)
+#
+# A WhyWalk module: load it AFTER "00 Core", and after "02 Boats" and
+# "04 Shipping" if you use them (its activation handlers must run first, so
+# Boats never takes the helm of a Fleet longboat). Needs no plugin. The
+# helmsman is carried by Core's WhyWalkRiderPin and posed by Core's
+# ridingAnim.lua; walking a deck under way needs WhyWalk.esp (the MWScript
+# pin), as Shipping's does.
+#
+# Sneak + Activate on a shipmaster opens the harbour: buy, repair, sell. Walk
+# aboard; work her from her stations: the anchor (Activate: weigh or drop,
+# which starts and ends sailing), the mast (Activate: take the halyard; Move
+# Forward / Backward: the sail) and the tiller (Activate: take it; Move Left /
+# Right steer). Optional: SharedTooltip, for the station cards.
+
+GLOBAL: scripts/WhyWalk/Fleet/fleet_global.lua
+PLAYER: scripts/WhyWalk/Fleet/fleet_player.lua
+CUSTOM: scripts/WhyWalk/Fleet/fleet_aboard.lua

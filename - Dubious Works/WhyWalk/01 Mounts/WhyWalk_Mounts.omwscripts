@@ -1,0 +1,12 @@
+# WhyWalk Mounts -- ride creatures
+#
+# Load AFTER 00 Core. Core places the rider (WhyWalkRiderPin) and poses them
+# (ridingAnim.lua); its settings page carries Mounts' groups. Until
+# 2026-11-24 this was part of Core.
+GLOBAL: scripts/WhyWalk/whywalk_global.lua
+PLAYER: scripts/WhyWalk/whywalk_player.lua
+
+# Mount-side gait and controls. CUSTOM so it exists only on a creature that is
+# actually being ridden: whywalk_global attaches it on mount and removes it a
+# few frames after the dismount (once it has had its stop).
+CUSTOM: scripts/WhyWalk/whywalk_mount.lua

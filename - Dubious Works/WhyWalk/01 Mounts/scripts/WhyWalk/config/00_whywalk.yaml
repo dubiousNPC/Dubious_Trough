@@ -1,0 +1,12 @@
+# WhyWalk rideable-creature lists. Every .yaml file in scripts/WhyWalk/config/
+# is read and the lists are merged (Bor's Drop-in Utils yamlFolderParser), so
+# another mod can ship its own file here instead of editing this one.
+# Record ids, any case. Files load in sorted path order.
+#
+# blacklisted_creatures: never rideable.
+# whitelisted_creatures: always rideable, even a biped or weapon carrier, a
+#                        size category switched off, or an aggressive creature
+#                        with "Free ride" off. The blacklist still wins.
+blacklisted_creatures:
+  - "placeholder_questcreature_01"
+whitelisted_creatures: []

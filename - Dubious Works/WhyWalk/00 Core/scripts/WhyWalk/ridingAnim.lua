@@ -8,8 +8,12 @@
       * one-shot completion, via the clip's own ended handler OR a timeout
       * addAnimationEndedHandler, for recovery from engine interruption
       * I.AnimRefresh, for perspective changes
-      * WhyWalk_AnimVesselStart / _AnimVesselHelm / _AnimVesselStop from the
-        Boats module: the pilot's pose aboard (see VESSEL POSE)
+      * WhyWalk_AnimVesselStart / _AnimVesselHelm / _AnimVesselStop from
+        Boats, Shipping and Fleet: the pilot's or passenger's pose aboard
+        (see VESSEL POSE)
+
+    Core's since Mounts left Core (2026-11-24); the mount events come from
+    01 Mounts.
 
     Animates the RIDER only. The MOUNT's gait belongs to the engine's character
     controller on purpose.
@@ -25,7 +29,9 @@ local storage = require('openmw.storage')
 local async   = require('openmw.async')
 local I       = require('openmw.interfaces')
 
-local shared = require('scripts.WhyWalk.whywalk_shared')
+-- Core's animation tables (whywalk_anim): this script is Core's, and serves
+-- Mounts, Boats, Shipping and Fleet alike.
+local shared = require('scripts.WhyWalk.whywalk_anim')
 
 local function hasGroup(group) return anim.hasGroup(self, group) end
 
@@ -285,6 +291,16 @@ local L10N_CONTEXT   = "WhyWalk"
 local SETTINGS_PAGE  = "WhyWalk"
 local SETTINGS_GROUP = "SettingsWhyWalkCamera"
 local CAMERA_TAG     = "WhyWalk"
+
+-- THE WHYWALK SETTINGS PAGE. Core's: every module (Mounts, Boats, Caravans,
+-- Shipping, Fleet) puts its groups on it. Registered here because this is
+-- Core's player script; it moved from whywalk_player when Mounts left Core.
+I.Settings.registerPage {
+    key         = SETTINGS_PAGE,
+    l10n        = L10N_CONTEXT,
+    name        = "settings_page_name",
+    description = "settings_page_description",
+}
 
 I.Settings.registerGroup {
     key              = SETTINGS_GROUP,

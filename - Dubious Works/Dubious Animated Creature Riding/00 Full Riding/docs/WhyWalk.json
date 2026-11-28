@@ -1,0 +1,105 @@
+[
+  {
+    "type": "Header",
+    "flags": [
+      0,
+      0
+    ],
+    "version": 1.3,
+    "file_type": "Esp",
+    "author": "",
+    "description": "",
+    "num_objects": 7,
+    "masters": [
+      [
+        "Morrowind.esm",
+        79837557
+      ],
+      [
+        "Bloodmoon.esm",
+        9631798
+      ],
+      [
+        "Tribunal.esm",
+        4565686
+      ]
+    ]
+  },
+  {
+    "type": "GlobalVariable",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "whywalk_active",
+    "global_type": "Short",
+    "value": 0.0
+  },
+  {
+    "type": "GlobalVariable",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "whywalk_x",
+    "global_type": "Float",
+    "value": 0.0
+  },
+  {
+    "type": "GlobalVariable",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "whywalk_y",
+    "global_type": "Float",
+    "value": 0.0
+  },
+  {
+    "type": "GlobalVariable",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "whywalk_yawdelta",
+    "global_type": "Float",
+    "value": 0.0
+  },
+  {
+    "type": "GlobalVariable",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "whywalk_z",
+    "global_type": "Float",
+    "value": 0.0
+  },
+  {
+    "type": "Script",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "WhyWalkRiderPin",
+    "header": {
+      "num_shorts": 0,
+      "num_longs": 0,
+      "num_floats": 4,
+      "bytecode_length": 247,
+      "variables_length": 12
+    },
+    "variables": "KLUv/QBYgQAADAAAAHB4AHB5AHB6AHBhAA==",
+    "bytecode": "KLUv/QBYpQQAwgcdJaApHf//////QL/79Znr/wjtjUfo6ls4CJjFa3FZo63L3mTvlAL/HVR1Zi8LveYAPeZRgpc9gxoLKiNStJjkfI4O1pu9FlKL8Pd5AEg0pfRoZ0xZU+2ZJ87Rxt+zuxugxqiRpBFRyIRDktNkTAFHBX+zXQkLAFXwx1Rxn1LvCf3VQCRwjDO5BXcgYDYP3CCUHg==",
+    "text": "Begin WhyWalkRiderPin\r\n\r\nfloat px\r\nfloat py\r\nfloat pz\r\nfloat pa\r\n\r\nif ( whywalk_active == 0 )\r\n    return\r\nendif\r\n\r\nset px to whywalk_x\r\nset py to whywalk_y\r\nset pz to whywalk_z\r\nplayer->SetPos X px\r\nplayer->SetPos Y py\r\nplayer->SetPos Z pz\r\n\r\nif ( whywalk_yawdelta != 0 )\r\n    set pa to ( player->GetAngle Z + whywalk_yawdelta )\r\n    player->SetAngle Z pa\r\n    set whywalk_yawdelta to 0\r\nendif\r\n\r\nEnd WhyWalkRiderPin"
+  },
+  {
+    "type": "StartScript",
+    "flags": [
+      0,
+      0
+    ],
+    "id": "",
+    "script": "WhyWalkRiderPin"
+  }
+]

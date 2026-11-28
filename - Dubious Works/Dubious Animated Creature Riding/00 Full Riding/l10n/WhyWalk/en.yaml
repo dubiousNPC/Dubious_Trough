@@ -1,0 +1,219 @@
+# WhyWalk -- English strings.
+#
+# VFS path is load-bearing: l10n/<ContextName>/<Locale>.yaml, where
+# <ContextName> must match the `l10n` field passed to I.Settings.registerPage
+# and registerGroup -- "WhyWalk" here.
+#
+# Keys, not source strings. OpenMW falls back to returning the KEY when no
+# localisation is found, which is why `l10n = "none"` appeared to work: the
+# literal English text was being used as its own key and echoed back. That
+# silently forecloses translation and turns any typo into displayed text, so
+# every string below is addressed by a stable identifier instead.
+#
+# To translate: copy this file to the same directory as <locale>.yaml
+# (de.yaml, fr.yaml, ru.yaml ...) and translate the values only. Leave every
+# key exactly as it is. A missing key in a translation falls back to this
+# file, so a partial translation is safe to ship.
+
+# --- Settings page -------------------------------------------------------
+settings_page_name: "WhyWalk"
+settings_page_description: "Animated creature riding."
+
+# --- Camera group --------------------------------------------------------
+camera_group_name: "Camera offset"
+camera_group_description: |-
+  Adjusts the camera while riding. Each perspective is offset separately;
+  neither changes which view you are in.
+
+camera_enabled_name: "Adjust camera"
+camera_enabled_description: "Turn off to leave the camera exactly as it is normally."
+
+# The two perspectives are deliberately worded the same way: both measure in
+# world units and both treat negative as "lower". Only the axis count differs
+# under the hood, and that is not something the player needs to know.
+camera_fp_v_name: "First person: vertical offset"
+camera_fp_v_description: |-
+  Negative lowers the view.
+
+  First person usually needs nothing, since the camera already sits at head
+  height. Adjust this if the view sits inside the mount.
+
+  Default is 0.
+
+camera_fp_h_name: "First person: horizontal offset"
+camera_fp_h_description: |-
+  Positive shifts right, negative left.
+
+  Default is 0.
+
+camera_tp_v_name: "Third person: vertical offset"
+camera_tp_v_description: |-
+  Negative lowers the view.
+
+  Third person frames riding from too high without help, because the camera
+  tracks a rider sitting at mount height.
+
+  Default is -75.
+
+camera_tp_h_name: "Third person: horizontal offset"
+camera_tp_h_description: |-
+  Positive shifts right, negative left.
+
+  Default is 0.
+
+# --- Riding group --------------------------------------------------------
+riding_group_name: "Riding"
+riding_group_description: |-
+  Where riding is allowed.
+
+riding_interiors_name: "Allow riding indoors"
+riding_interiors_description: |-
+  Off by default.
+
+  Riding indoors works -- the engine moves the mount through interiors the
+  same way it does outdoors, with full collision. The reason this is off is
+  scale, not stability: Morrowind's interiors are built for a walking player,
+  so a mount clears most doorframes only just, and the rider's head does not
+  clear low ceilings at all.
+
+  Turn it on if you are riding through large interiors, or using a mod that
+  adds them. With it off, mounting indoors is refused and riding into an
+  interior dismounts you at the door.
+
+# --- Messages ------------------------------------------------------------
+msg_interior_refused: "You cannot ride indoors. Enable it in WhyWalk's settings if you want to."
+
+# A creature with the biped flag or the weapon/shield flag. Deliberately does
+# not name the flags: from the player's side the useful fact is that this
+# animal is not a mount, not which checkbox on its record says so.
+msg_not_a_mount: "That creature cannot be ridden."
+
+
+riding_blacklist_name: "Never ride these creatures"
+riding_blacklist_description: |-
+  Record IDs, one per entry. Type an ID and press the add button; select an
+  entry and press remove to take it off again. Case does not matter.
+
+  A creature on this list cannot be mounted at all -- not steered, and not
+  free-ridden. Looking at one and pressing Activate says so rather than doing
+  nothing.
+
+  These are record IDs, not the names shown in game. The console command
+  targeting a creature shows its ID, and it is usually recognisable:
+  "guar", "guar_withpack", "nix_hound". Entries that match nothing are
+  harmless, so a guess costs nothing.
+
+  Use this for pack animals you want to keep walking beside you, for a
+  follower you would rather not sit on, or for anything another mod adds that
+  does not make sense as a mount.
+
+msg_blacklisted: "You have set this creature as one you never ride. Change that in WhyWalk's settings."
+msg_seated_refused: "Get up first."
+
+riding_whitelist_name: "Always ride these creatures"
+riding_whitelist_description: |-
+  Record IDs, one per entry, case does not matter.
+
+  A creature on this list can always be mounted: even a biped or a creature
+  that carries weapons, one in a size category you have switched off, or an
+  aggressive one with "Free ride" off. "Never ride these creatures" still
+  wins over this list.
+
+  Mods can add to both lists without touching your settings, by shipping a
+  file in scripts/WhyWalk/config/ (see 00_whywalk.yaml there).
+
+riding_freeride_name: "Free ride"
+riding_freeride_description: |-
+  On: any creature will carry you, including an aggressive one.
+
+  Off: aggressive creatures refuse -- those that would attack you at the
+  distance you mount them from, by Morrowind's own rule (their Fight rating
+  plus the closeness bonus reaching 100). In the vanilla game that is wolves,
+  netches, kagouti, alit, cliff racers; a guar or a scrib still carries you.
+  Creatures on "Always ride these creatures" are exempt, and so are creatures
+  you have tamed with Lua Beast Tamer.
+
+riding_tamedonly_name: "Only tamed creatures"
+riding_tamedonly_description: |-
+  Needs Lua Beast Tamer; without it this does nothing.
+
+  With "Free ride" off, only creatures you have tamed will carry you (and
+  those on "Always ride these creatures"). Wild creatures refuse, however
+  docile.
+
+  Activate on a tamed creature mounts it. Sneak + Activate leaves it to Lua
+  Beast Tamer (its wait / follow order).
+
+riding_categories_name: "Rideable sizes"
+riding_categories_description: |-
+  Which size categories can be ridden at all. The size is the height of the
+  back where you sit, measured when you mount.
+
+size_tiny: "Tiny"
+size_small: "Small"
+size_medium: "Medium"
+size_large: "Large"
+size_huge: "Huge"
+
+riding_flykeys_name: "Flying: altitude keys"
+riding_flykeys_description: |-
+  On a flying mount the altitude follows two keys, as in p37z: the mount
+  pitches its nose up or down and flies along it. Holding a key with no
+  forward input still climbs or sinks, slowly.
+
+  On a flier, Run steers altitude instead of galloping; "Always run" still
+  sets the pace.
+
+p37z: "Sneak climbs, Run dives (p37z)"
+inverted: "Run climbs, Sneak dives"
+
+msg_category_off: "You have switched off riding {size} creatures. Change that in WhyWalk's settings."
+msg_aggressive_refused: "It will not carry you. Turn on Free ride in WhyWalk's settings to ride aggressive creatures."
+msg_aggressive_refused_tame: "It will not carry you. Tame it first, or turn on Free ride in WhyWalk's settings."
+msg_untamed_refused: "Only a tamed creature will carry you. Change that in WhyWalk's settings."
+
+# --- Size categories -----------------------------------------------------
+sizes_group_name: "Size categories"
+sizes_group_description: |-
+  Where you sit and how, by the size of the creature. The size is the height
+  of the back where you sit, measured when you mount:
+
+  Tiny under 45 (scrib, rat). Small under 75 (wolf, clannfear, boar).
+  Medium under 130 (guar, nix-hound, alit). Large under 250 (kagouti).
+  Huge above that (netch, cliff racer, silt strider).
+
+  Where you sit along the back is found when you mount: the highest level
+  stretch in the middle of the body. These settings shift that.
+
+size_up_description: |-
+  Raises (+) or lowers (-) the seat, in world units, for every creature of this
+  size. 0 sits exactly on the back.
+
+size_fwd_description: |-
+  Moves the seat forward (+) or back (-) along the creature, in world units.
+
+size_anim_description: |-
+  How you sit. Straddle (horse) and straddle (guar) are the two riding poses;
+  Sit puts you on the back with your knees forward and together, which suits a
+  broad back you cannot straddle. Guar and horse riding mods' own creatures
+  keep their own poses.
+
+horse: "Straddle (horse)"
+guar: "Straddle (guar)"
+sit: "Sit"
+
+size_tiny_up_name: "Tiny: seat height"
+size_tiny_fwd_name: "Tiny: seat forward"
+size_tiny_anim_name: "Tiny: pose"
+size_small_up_name: "Small: seat height"
+size_small_fwd_name: "Small: seat forward"
+size_small_anim_name: "Small: pose"
+size_medium_up_name: "Medium: seat height"
+size_medium_fwd_name: "Medium: seat forward"
+size_medium_anim_name: "Medium: pose"
+size_large_up_name: "Large: seat height"
+size_large_fwd_name: "Large: seat forward"
+size_large_anim_name: "Large: pose"
+size_huge_up_name: "Huge: seat height"
+size_huge_fwd_name: "Huge: seat forward"
+size_huge_anim_name: "Huge: pose"

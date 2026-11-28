@@ -146,8 +146,8 @@ package.loaded['openmw.interfaces'] = {
 
 -- The rider tables are stubbed so the state machine is tested in isolation;
 -- the vessel stances are the REAL ones, so a typo there fails here.
-local realShared = dofile('scripts/WhyWalk/whywalk_shared.lua')
-package.loaded['scripts.WhyWalk.whywalk_shared'] = {
+local realShared = dofile('scripts/WhyWalk/whywalk_anim.lua')
+package.loaded['scripts.WhyWalk.whywalk_anim'] = {
     VESSEL_STANCE = realShared.VESSEL_STANCE,
     VESSEL_KEY_CANDIDATES = realShared.VESSEL_KEY_CANDIDATES,
     VESSEL_TUNING = realShared.VESSEL_TUNING,
@@ -203,7 +203,7 @@ check('returns to GALLOP after jump, not idle', playing == 'rideh3', tostring(pl
 
 -- === TEST 2: missing jump clip must not strand the rider ==================
 reset()
-package.loaded['scripts.WhyWalk.whywalk_shared'].resolveAnim = function(_, state)
+package.loaded['scripts.WhyWalk.whywalk_anim'].resolveAnim = function(_, state)
     if state == 'jump' then return 'rideh5_missing' end
     local m = { idle='rideh1', walk='rideh2', gallop='rideh3', reverse='rideh4' }
     return m[state]
@@ -226,7 +226,7 @@ check('state events accepted after timeout recovery',
 
 -- === TEST 3: dismount cancels a pending one-shot ==========================
 reset()
-package.loaded['scripts.WhyWalk.whywalk_shared'].resolveAnim = function(_, state)
+package.loaded['scripts.WhyWalk.whywalk_anim'].resolveAnim = function(_, state)
     local m = { idle='rideh1', walk='rideh2', gallop='rideh3',
                 reverse='rideh4', jump='rideh5' }
     return m[state]
