@@ -45,7 +45,18 @@ and what it does depends on the station you are standing at:
 | | [Move Backward] | with the sails furled and no way on, back her (sweeps) |
 | | Activate (anywhere you look) | leave the tiller: the rudder centres and she holds her course |
 | anywhere else | Activate | nothing (a hint says where the anchor is) |
+| **anywhere aboard** | **Sneak + Activate** | weigh or drop the anchor; at the tiller or the mast you stay at your station (2026-12-03) |
 
+- **Sneak + Activate is the anchor from anywhere** (2026-12-03): on her hull
+  anywhere aboard, or with the Activate key while locked at the tiller or the
+  mast. The helmsman can weigh and drop without leaving the tiller.
+- **No jitter at the stations** (2026-12-03): a hand at a station is carried
+  with the hull from where they stand, as a deck walker is, instead of being
+  set on the station's stand point every frame (the pin and physics fought
+  over a few units, and at the Longboat's tiller over 35: the whole ship
+  seemed to shake). The stand points of the Longboat's, Bosmer Ship's,
+  Redguard Ship's and Dunmer Ship's tillers and the Redguard Ship's mast were
+  moved to where a body rests, measured in the engine.
 - **The anchor is the switch.** At anchor nothing runs per frame: the hull
   and crew are plain objects. The mast works at anchor too, so you can
   set canvas first and then weigh. The canvas does nothing until the anchor

@@ -498,6 +498,8 @@ local function applyStation(s)
     if not s.helm then s.sail.input.rudder, s.sail.input.back = 0, false end
     if here ~= 'mast' and not (here == 'tiller' and not canWalkDeck()) then s.sail.input.sail = 0 end
     if here then s.riderYaw = nil end
+    -- a station taken under way: set on its stand point once, then carried
+    s.stationSnap = here ~= nil and s.t > 0
 end
 
 local function takeStation(player, ship, kind)
@@ -558,6 +560,9 @@ local function weighAnchor(player, ship)
         riderYaw = player.rotation:getYaw(),
         skill = logic.skillOf(mercantileOf(player)), skillT = 0, statusT = 0,
         t = 0,
+        -- where she lies now, so the first step can carry a hand already at a
+        -- station instead of setting them back on its stand point
+        pose = { pos = ship.object.position, rot = ship.object.rotation },
     }
     applyStation(session)
     player:sendEvent(EV.UNDER_WAY, { shipId = ship.id, object = ship.object, hullId = ship.hullId })
@@ -623,6 +628,37 @@ local function carryOnDeck(s, dt)
     pinPlayer(s.player, deck.carry(s.lastPose, s.pose, s.player.position), s.yawStep)
 end
 
+-- Where a hand locked at a station is put this frame (2026-12-03).
+--
+-- It used to be the station's stand point, every frame. But the stand point
+-- is never exactly where physics lets a body rest: measured at anchor, the
+-- feet settle 1.3-3.4 below it on every hull, 3 ABOVE it at the Dunmer Ship's
+-- tiller, and 35 units off it at the Longboat's tiller (its stand point
+-- touches the rudder head). Under way the pin set the player there, physics
+-- moved them back, and the pin set them there again: the view shook by 3.7 at
+-- the Dunmer Ship's tiller and jumped 24-29 units at the Longboat's, and since
+-- the camera rides the player, it was the whole ship that seemed to jerk.
+--
+-- Now the hand is carried with the hull from wherever physics left them, as a
+-- deck walker is (hull_deck.carry), and set on the stand point only when the
+-- station is taken under way, or if they have somehow drifted off it (beyond
+-- the station's radius, or 40 up or down).
+local STATION_DRIFT_Z = 40
+local function stationTarget(s, hull, oz)
+    local zone = hull.ship.zones[s.station]
+    local x, y, z = logic.stationWorld(s.x, s.y, oz, s.sail.heading, zone.stand)
+    local stand = util.vector3(x, y, z)
+    if s.stationSnap or not s.lastPose then
+        s.stationSnap = false
+        return stand
+    end
+    local carried = deck.carry(s.lastPose, s.pose, s.player.position)
+    local dx, dy = carried.x - x, carried.y - y
+    local r = zone.r or 70
+    if dx * dx + dy * dy > r * r or math.abs(carried.z - z) > STATION_DRIFT_Z then return stand end
+    return carried
+end
+
 local function stepSession(s, dt)
     local ship, player = s.ship, s.player
     if not player:isValid() or not ship.object:isValid() or types.Actor.isDead(player) then
@@ -656,10 +692,9 @@ local function stepSession(s, dt)
 
     -- a player at a station, or a walker
     if s.station then
-        local x, y, z = logic.stationWorld(s.x, s.y, oz, s.sail.heading, hull.ship.zones[s.station].stand)
         local delta = s.riderYaw and phys.angleDiff(s.riderYaw, s.sail.heading) or nil
         s.riderYaw = s.sail.heading
-        pinPlayer(player, util.vector3(x, y, z), delta)
+        pinPlayer(player, stationTarget(s, hull, oz), delta)
     elseif not logic.atRest(s.sail) then
         carryOnDeck(s, dt)
     else
@@ -776,15 +811,36 @@ local function deduped()
     return false
 end
 
+-- Weigh her anchor, or drop it if she is under way.
+local function workAnchor(player, ship)
+    if session and session.ship == ship and not session.sail.anchored then dropAnchor(session)
+    else weighAnchor(player, ship) end
+end
+
+-- Sneak + Activate works the anchor from anywhere aboard (2026-12-03),
+-- including from the tiller or the mast, and leaves you at your station:
+-- so the one at the helm can bring her up or get her under way without
+-- walking forward to the bitts.
+local function sneakAnchor(player, ship)
+    if not sneaking[player.id] then return false end
+    workAnchor(player, ship)
+    return true
+end
+
 local function onLeaveHelm(data)
     local p = playerOf(data)
-    if p and atStation(p) and not deduped() then leaveStation(p) end
+    if not (p and atStation(p)) or deduped() then return end
+    if sneakAnchor(p, station.ship) then return end
+    leaveStation(p)
 end
 
 -- Activating your hull: what it does depends on where you stand aboard.
 local function hullActivated(player, ship)
     if deduped() then return end
-    if atStation(player) then return leaveStation(player) end
+    if atStation(player) then
+        if station.ship == ship and sneakAnchor(player, ship) then return end
+        return leaveStation(player)
+    end
     local hull = hulls.HULLS[ship.hullId]
     local ox, oy, oz, heading
     if session and session.ship == ship then
@@ -796,14 +852,14 @@ local function hullActivated(player, ship)
     end
     local p = player.position
     if not logic.isAboard(hull, ox, oy, oz, heading, p.x, p.y, p.z) then return end
+    if sneakAnchor(player, ship) then return end
     local lx, ly = logic.toShip(ox, oy, heading, p.x, p.y)
     local zone = logic.zoneAt(hull, lx, ly, p.z - oz)
     local action = logic.activationAction(hull, zone, anchorAnywhere[player.id])
     if action == 'tiller' or action == 'mast' then
         takeStation(player, ship, action)
     elseif action == 'anchor' then
-        if session and session.ship == ship and not session.sail.anchored then dropAnchor(session)
-        else weighAnchor(player, ship) end
+        workAnchor(player, ship)
     else
         message(player, 'msg_anchor_where')
     end

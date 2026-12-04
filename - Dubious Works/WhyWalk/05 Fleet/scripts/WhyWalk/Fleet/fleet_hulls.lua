@@ -73,7 +73,9 @@ M.HULLS = {
         deckZ = -21,
         zones = {
             mast   = { stand = { x = -8, y = 75, z = -18 }, fixture = { x = -8, y = -1 }, r = 60 },
-            tiller = { stand = { x = -100, y = 445, z = -40 }, fixture = { x = -137, y = 485 }, r = 60 },
+            -- stand point where a body rests (measured 2026-12-03): the old
+            -- -100, 445 touched the rudder head and physics pushed the helmsman 35 off
+            tiller = { stand = { x = -67, y = 433, z = -42 }, fixture = { x = -137, y = 485 }, r = 60 },
         },
         stations = {
             crew   = { { x = 100, y = -100, z = -18 } },
@@ -110,7 +112,8 @@ M.HULLS = {
         deckZ = 208,
         zones = {
             mast   = { stand = { x = 4, y = 110, z = 211 }, fixture = { x = 4, y = 33 }, r = 75 },
-            tiller = { stand = { x = 0, y = 760, z = 360 }, fixture = { x = 0, y = 840 }, r = 70 },
+            -- a body rests at 363 here, not 360 (measured 2026-12-03)
+            tiller = { stand = { x = 0, y = 760, z = 363 }, fixture = { x = 0, y = 840 }, r = 70 },
             anchor = { stand = { x = 13, y = -850, z = 258 }, fixture = { x = 13, y = -915 }, r = 90 },
         },
         stations = {
@@ -135,7 +138,8 @@ M.HULLS = {
         -- over the fin rudder (Plane.002); the deck there is level (178-180)
         zones = {
             mast   = { stand = { x = 60, y = 0, z = 177 }, fixture = { x = 140, y = 0 }, r = 70 },
-            tiller = { stand = { x = -935, y = 0, z = 182 }, fixture = { x = -865, y = 0 }, r = 80 },
+            -- rests 7 further aft than the old -935 (measured 2026-12-03)
+            tiller = { stand = { x = -943, y = 0, z = 181 }, fixture = { x = -865, y = 0 }, r = 80 },
         },
         stations = {
             crew   = { { x = -700, y = -100, z = 173 }, { x = -600, y = 120, z = 174 },
@@ -154,8 +158,11 @@ M.HULLS = {
         ends = { bow = 885, stern = -1064, halfBeam = 220 }, draft = 228,
         deckZ = 153,
         zones = {
-            mast   = { stand = { x = 0, y = -30, z = 156 }, fixture = { x = 4, y = 65 }, r = 60 },
-            tiller = { stand = { x = -110, y = -480, z = 157 }, fixture = { x = -165, y = -540 }, r = 65 },
+            -- stand points where a body rests (probed 2026-12-03): at the old
+            -- mast spot (0, -30) the body was pushed 10 aft; at the old tiller
+            -- spot (-110, -480) it stood ON the steering oar, 21 above the deck
+            mast   = { stand = { x = 0, y = -50, z = 155 }, fixture = { x = 4, y = 65 }, r = 60 },
+            tiller = { stand = { x = -90, y = -480, z = 156 }, fixture = { x = -165, y = -540 }, r = 65 },
             anchor = { stand = { x = 0, y = 650, z = 322 }, fixture = { x = 0, y = 720 }, r = 90 },
         },
         stations = {
