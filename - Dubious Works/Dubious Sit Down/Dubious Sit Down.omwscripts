@@ -1,0 +1,4 @@
+# Dubious Sit Down. Standalone: no other mod required. Replaces Devilish Sit Down (do not enable both).
+MENU: scripts/DubiousSitDown/renderers/dropdown.lua
+MENU: scripts/DubiousSitDown/settings.lua
+PLAYER: scripts/DubiousSitDown/player.lua

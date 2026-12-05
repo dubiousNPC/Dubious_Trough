@@ -20,6 +20,7 @@
 local self   = require('openmw.self')
 local core   = require('openmw.core')
 local types  = require('openmw.types')
+local anim   = require('openmw.animation')
 local shared = require('scripts.WhyWalk.whywalk_shared')
 
 local STATE = shared.STATE
@@ -37,6 +38,31 @@ local throttle = 0        -- -1..1, forward positive
 local steer    = 0        -- -1..1, right positive
 local gallop   = false
 local turnRate = 2.6      -- radians/sec at full steer, from the mount profile
+
+-- STEERING (2026-12-04). The key used to set the full turn rate at once and
+-- take it away at once: 149 deg/s on a guar from the first frame of A/D to
+-- the frame after release, standing, walking or galloping alike, so every
+-- correction was a lurch. Now the turn rate eases toward the key (a rein, not
+-- a switch): it builds over RAMP seconds, eases off a little quicker over
+-- EASE, and a galloping mount turns at a fraction of its standing rate. A tap
+-- is a small correction; held, it is a curve. 'instant' is the old behaviour.
+local steering = 'gradual'
+local STEER = {
+    --          top rate (x turnRate)  build to it (s)  ease off (s)
+    standing = { top = 1.00, ramp = 0.25, ease = 0.15 },
+    walking  = { top = 0.80, ramp = 0.45, ease = 0.25 },
+    galloping= { top = 0.55, ramp = 0.70, ease = 0.35 },
+}
+local yawRate = 0         -- radians/sec, the rate actually turning now
+
+-- BACKING (2026-12-04). No vanilla creature has a walkback or runback
+-- animation group (guar, kagouti, alit, nix-hound, wolf, boar, bear, mudcrab,
+-- rat, scrib, shalk, durzog, cliff racer, netch: walkforward and runforward
+-- only), and the engine moves a creature by its animation. A creature without
+-- walkback does not reverse: S does nothing on it, and the rider stays idle.
+-- One with walkback (a mod can add it as an extra animation source) backs up
+-- under the engine, with its own animation.
+local backNative = nil    -- does this creature have walkback? (on start)
 
 local jumpPending = false
 
@@ -140,6 +166,8 @@ local function onMountStart(data)
     turnRate = (data and tonumber(data.turnRate)) or turnRate
     flies    = data and data.flies == true or false
     climb    = 0
+    yawRate  = 0
+    backNative = anim.hasGroup(self, 'walkback')
 
     if SUPPRESS_AI then self:enableAI(false) end
     clearControls()
@@ -147,6 +175,7 @@ end
 
 local function onMountStop()
     mounted = false
+    yawRate = 0
     throttle, steer, gallop = 0, 0, false
     jumpPending = false
     rider, lastState = nil, nil
@@ -168,6 +197,25 @@ local function onMountControl(data)
     steer    = tonumber(data.steer) or 0
     gallop   = data.gallop == true
     climb    = tonumber(data.climb) or 0
+    if data.steering == 'instant' or data.steering == 'gradual' then steering = data.steering end
+end
+
+-- The turn this frame: the rate eases toward steer x top, as above.
+local function steerStep(dt)
+    if steering == 'instant' or flies then
+        yawRate = steer * turnRate
+        return yawRate * dt
+    end
+    local mode = (throttle > 0 and gallop) and STEER.galloping
+              or (throttle ~= 0) and STEER.walking or STEER.standing
+    local top = mode.top * turnRate
+    local want = steer * top
+    -- toward a bigger turn: the build rate; toward a smaller one: the ease rate
+    local building = math.abs(want) > math.abs(yawRate) and (want * yawRate >= 0)
+    local step = top / (building and mode.ramp or mode.ease) * dt
+    local d = want - yawRate
+    if math.abs(d) <= step then yawRate = want else yawRate = yawRate + step * (d > 0 and 1 or -1) end
+    return yawRate * dt
 end
 
 -- ---------------------------------------------------------------------------
@@ -184,7 +232,10 @@ local function onUpdate(dt)
 
     c.run = gallop and throttle > 0
 
-    c.yawChange = steer ~= 0 and (steer * turnRate * dt) or 0
+    c.yawChange = steerStep(dt)
+
+    -- no walkback animation: no reverse (see BACKING)
+    if throttle < 0 and not flies and not backNative then c.movement = 0 end
 
     if flies then
         local want = PITCH_SIGN * climb * (throttle == 0 and HOVER_PITCH or CLIMB_PITCH)

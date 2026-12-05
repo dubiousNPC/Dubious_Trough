@@ -391,6 +391,7 @@ local function onControl(data)
         gallop   = data.gallop,
         jump     = data.jump,
         climb    = data.climb,
+        steering = data.steering,
     })
 end
 

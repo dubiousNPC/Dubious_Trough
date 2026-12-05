@@ -104,6 +104,30 @@ I.Settings.registerGroup {
             argument    = { l10n = L10N_CONTEXT, keys = { "size_tiny", "size_small", "size_medium", "size_large", "size_huge" } },
         },
         {
+            key         = "MOUNT_CHORD",
+            name        = "riding_chord_name",
+            description = "riding_chord_description",
+            renderer    = "select",
+            default     = "run_activate",
+            argument    = { l10n = L10N_CONTEXT, items = { "run_activate", "activate" } },
+        },
+        {
+            key         = "STEERING",
+            name        = "riding_steering_name",
+            description = "riding_steering_description",
+            renderer    = "select",
+            default     = "gradual",
+            argument    = { l10n = L10N_CONTEXT, items = { "gradual", "instant" } },
+        },
+        {
+            key         = "LOOK_LIMIT",
+            name        = "riding_looklimit_name",
+            description = "riding_looklimit_description",
+            renderer    = "number",
+            default     = 100,
+            argument    = { integer = true, min = 30, max = 180 },
+        },
+        {
             key         = "FLY_KEYS",
             name        = "riding_flykeys_name",
             description = "riding_flykeys_description",
@@ -371,6 +395,7 @@ local function sendControl(force)
         steer    = steer,
         gallop   = held.gallop,
         climb    = climb,
+        steering = ridingSettings:get("STEERING"),
     })
 end
 
@@ -563,6 +588,18 @@ end
 
 local mountTarget
 
+-- MOUNTING TAKES RUN + ACTIVATE (2026-12-04): a plain Activate on a creature
+-- is left to whatever else uses it (a companion's inventory, a taming mod's
+-- orders); holding Run as you press Activate is the request to ride. "Run" is
+-- the key itself, held, whatever "Always run" says. MOUNT_CHORD = "activate"
+-- restores mounting on Activate alone. Dismounting is still Activate (or X).
+local chordHinted = false
+local function chordHeld()
+    if ridingSettings:get("MOUNT_CHORD") == "activate" then return true end
+    local ok, run = pcall(input.getBooleanActionValue, 'Run')
+    return ok and run == true
+end
+
 local function requestMount()
     if hudHidden() then return end
     if not mounted and tasBusy() then return end
@@ -574,8 +611,16 @@ local function requestMount()
 
     local target, mt, free = findMountTarget()
     if not target then
-        if mt == "blacklisted" then
+        if mt == "blacklisted" and chordHeld() then
             ui.showMessage(core.l10n(L10N_CONTEXT)("msg_blacklisted"))
+        end
+        return
+    end
+    if not chordHeld() then
+        -- once a session, so the change of key is found, then quietly
+        if not chordHinted then
+            chordHinted = true
+            ui.showMessage(core.l10n(L10N_CONTEXT)("msg_hold_run"))
         end
         return
     end
@@ -678,6 +723,40 @@ input.registerTriggerHandler('AlwaysRun', async:callback(function()
     sendControl(false)
 end))
 
+-- THE RIDER'S BODY (2026-12-04). Mouse look turned the whole body on the
+-- saddle: 450 px of mouse put the rider 101 deg off the creature's heading,
+-- and they rode on sideways. In OpenMW the player's body follows the view,
+-- so the view is what is held: the body may turn LOOK_LIMIT deg either side
+-- of the heading (a rider twisting in the saddle), and no further. The mouse
+-- yaw for the frame is in self.controls.yawChange when onFrame runs; this
+-- trims it (as OpenMW's own move360.lua does). 180 = free, as before.
+-- The limit is read once and again only when the setting changes: a storage
+-- read every frame was most of this handler's cost (19-28 us of it, measured).
+local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+local lookLimit
+local function readLookLimit()
+    lookLimit = math.rad(tonumber(ridingSettings:get("LOOK_LIMIT")) or 180)
+end
+readLookLimit()
+ridingSettings:subscribe(async:callback(function(_, key)
+    if key == nil or key == "LOOK_LIMIT" then readLookLimit() end
+end))
+-- Only a frame with mouse yaw can move the body against the heading: the ride
+-- turns the rider with the mount (riderYawApplied), keeping the angle between
+-- them. So with no yaw this frame there is nothing to do, and the two
+-- rotation reads (most of the remaining cost) are skipped.
+local function onFrame()
+    if not mounted or lookLimit >= math.pi then return end
+    local yaw = self.controls.yawChange
+    if not yaw or yaw == 0 then return end
+    if not followMount or not followMount:isValid() then return end
+    local limit = lookLimit
+    local rel = wrapAngle(self.rotation:getYaw() - followMount.rotation:getYaw())
+    local want = rel + yaw
+    local held = math.max(-limit, math.min(limit, want))
+    self.controls.yawChange = held - rel
+end
+
 local function onKeyPress(key)
     if not mounted then return end
     if hudHidden() then return end
@@ -769,6 +848,7 @@ local WhyWalkInterface = {
         if hudHidden() then return false end
         if mounted then return true end
         if tasBusy() then return false end
+        if not chordHeld() then return false end
         local target = findMountTarget()
         return target ~= nil and (obj == nil or target == obj)
     end,
@@ -793,6 +873,7 @@ return {
     },
     engineHandlers = {
         onKeyPress   = onKeyPress,
+        onFrame      = onFrame,
         onUpdate     = function(dt) if mounted and followMount then followTick(dt) end end,
         onSave       = onSave,
         onLoad       = onLoad,

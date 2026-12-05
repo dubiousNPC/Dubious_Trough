@@ -162,3 +162,19 @@ size_large_anim_name: "Large: pose"
 size_huge_up_name: "Huge: seat height"
 size_huge_fwd_name: "Huge: seat forward"
 size_huge_anim_name: "Huge: pose"
+
+# 2026-12-04: Run + Activate to mount; gradual steering; the rider's look limit
+riding_chord_name: "Mount with"
+riding_chord_description: |-
+  How you climb onto a creature. Hold Run + Activate: a plain Activate is left to whatever else uses it (a companion's inventory, a taming mod's orders). Activate: the old way. Dismounting is Activate (or X) either way.
+run_activate: "Hold Run + Activate"
+activate: "Activate"
+riding_steering_name: "Steering"
+riding_steering_description: |-
+  Gradual: holding left or right builds the turn up, more slowly and less sharply at a gallop, and lets it ease off when you let go; a tap is a small correction. Instant: the full turn the moment you press, as before.
+gradual: "Gradual"
+instant: "Instant"
+riding_looklimit_name: "Look limit while riding (degrees)"
+riding_looklimit_description: |-
+  How far you can turn in the saddle from the way your mount faces. Beyond it the view stops, so you never ride sideways or backwards. 180 lets you turn freely.
+msg_hold_run: "Hold Run and press Activate to ride."

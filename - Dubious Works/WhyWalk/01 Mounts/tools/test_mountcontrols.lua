@@ -76,7 +76,11 @@ setmetatable(selfStub, { __index = function(_, k)
 end })
 package.loaded['openmw.self'] = selfStub
 local stalls = 0
-package.loaded['openmw.core'] = { sendGlobalEvent = function(name) if name == 'WhyWalk_MountStalled' then stalls = stalls + 1 end end }
+local backs = {}   -- WhyWalk_MountBack steps sent (2026-12-04)
+package.loaded['openmw.core'] = { sendGlobalEvent = function(name, data)
+    if name == 'WhyWalk_MountStalled' then stalls = stalls + 1 end
+    if name == 'WhyWalk_MountBack' then backs[#backs + 1] = data end
+end }
 package.loaded['openmw.types'] = {
     Actor = {
         isOnGround      = function() return engine.onGround end,
@@ -84,6 +88,25 @@ package.loaded['openmw.types'] = {
         getWalkSpeed    = function() return engine.walkSpeed end,
     },
 }
+-- 2026-12-04: backing (nearby rays, util vectors) and walkback (animation)
+local function V(x, y, z) return setmetatable({ x = x, y = y, z = z }, vmt) end
+vmt.__add = function(a, b) return V(a.x + b.x, a.y + b.y, a.z + b.z) end
+vmt.__mul = function(a, k) return V(a.x * k, a.y * k, a.z * k) end
+package.loaded['openmw.util'] = { vector3 = V }
+local rays = { blocked = false, ground = true }
+package.loaded['openmw.nearby'] = {
+    COLLISION_TYPE = { AnyPhysical = 1, World = 2, HeightMap = 4 },
+    castRay = function(from, to)
+        if to.z < from.z - 1 then   -- the ground probe, straight down
+            return rays.ground and { hit = true, hitPos = V(to.x, to.y, 0) } or { hit = false }
+        end
+        return { hit = rays.blocked, hitObject = {} }
+    end,
+}
+local walkback = false
+package.loaded['openmw.animation'] = { hasGroup = function(_, g) return g == 'walkback' and walkback end }
+selfStub.rotation = { getYaw = function() return 0 end }
+selfStub.getBoundingBox = function() return { halfSize = V(40, 60, 45) } end
 package.loaded['scripts.WhyWalk.whywalk_shared'] = {
     STATE = { IDLE = 'idle', WALK = 'walk', GALLOP = 'gallop',
               REVERSE = 'reverse', JUMP = 'jump' },
@@ -155,14 +178,16 @@ check('no gallop clears run', realControls.run == false, realControls.run)
 
 ev.WhyWalk_MountControl({ throttle = -1, steer = 0, gallop = true })
 eh.onUpdate(1 / 60)
-check('reverse writes negative movement', realControls.movement == -1,
-      realControls.movement)
+-- no vanilla creature has walkback: without the animation it does not
+-- reverse (2026-12-04): engine movement 0, nothing scripted in its place
+check('reverse without walkback: no movement, nothing scripted',
+      realControls.movement == 0 and #backs == 0, ('%s, %d steps'):format(tostring(realControls.movement), #backs))
 check('reverse never runs, even with gallop held',
       realControls.run == false, realControls.run)
 
 -- --- TEST 5: yawChange scales with dt ------------------------------------
 
-ev.WhyWalk_MountControl({ throttle = 0, steer = 1, gallop = false })
+ev.WhyWalk_MountControl({ throttle = 0, steer = 1, gallop = false, steering = 'instant' })
 eh.onUpdate(1 / 60)
 local at60 = realControls.yawChange
 eh.onUpdate(1 / 30)
@@ -180,6 +205,52 @@ ev.WhyWalk_MountControl({ throttle = 0, steer = 0, gallop = false })
 eh.onUpdate(1 / 60)
 check('no steer writes exactly zero yawChange',
       realControls.yawChange == 0, realControls.yawChange)
+
+-- --- TEST 5b: gradual steering (2026-12-04) --------------------------------
+local function turnFor(secs, ctl, dt)
+    dt = dt or 1 / 60
+    ev.WhyWalk_MountControl(ctl)
+    local total, first, last = 0, nil, nil
+    for _ = 1, math.floor(secs / dt + 0.5) do
+        eh.onUpdate(dt)
+        local r = realControls.yawChange / dt
+        first = first or r; last = r; total = total + realControls.yawChange
+    end
+    return total, first, last
+end
+local function settle() turnFor(1, { throttle = 0, steer = 0, gallop = false, steering = 'gradual' }) end
+settle()
+local _, first, last = turnFor(0.25, { throttle = 0, steer = 1, gallop = false, steering = 'gradual' })
+check('gradual, standing: the first frame is a small fraction of the full rate',
+      first < 2.0 * 0.15, first)
+check('gradual, standing: full rate (2.0) by 0.25 s', math.abs(last - 2.0) < 1e-6, last)
+settle()
+local _, _, walkTop = turnFor(1.0, { throttle = 1, steer = 1, gallop = false, steering = 'gradual' })
+settle()
+local _, gFirst, galTop = turnFor(1.0, { throttle = 1, steer = 1, gallop = true, steering = 'gradual' })
+check('gradual: walking tops out at 80% of the rate', math.abs(walkTop - 1.6) < 1e-6, walkTop)
+check('gradual: galloping tops out lower still (55%)', math.abs(galTop - 1.1) < 1e-6, galTop)
+check('gradual: galloping builds more slowly than standing', gFirst < first, ('%s vs %s'):format(gFirst, first))
+local _, rFirst = turnFor(0.35, { throttle = 1, steer = 0, gallop = true, steering = 'gradual' })
+check('gradual: on release the turn eases off (not 0 the next frame)', rFirst > 0, rFirst)
+check('gradual: ...and has stopped after the ease time (0.35 s at a gallop)',
+      realControls.yawChange == 0, realControls.yawChange)
+settle()
+local tap = turnFor(0.15, { throttle = 1, steer = 1, gallop = false, steering = 'gradual' })
+tap = tap + turnFor(0.3, { throttle = 1, steer = 0, gallop = false, steering = 'gradual' })
+check('gradual: a 0.15 s tap walking turns under 4 deg (instant: 17 deg)',
+      math.deg(tap) < 4 and tap > 0, math.deg(tap))
+settle()
+local a30 = turnFor(0.6, { throttle = 1, steer = 1, gallop = true, steering = 'gradual' }, 1 / 30)
+settle()
+local a120 = turnFor(0.6, { throttle = 1, steer = 1, gallop = true, steering = 'gradual' }, 1 / 120)
+check('gradual: 30 fps and 120 fps turn within 5% over the same hold',
+      math.abs(a30 - a120) / a120 < 0.05, ('%s vs %s'):format(a30, a120))
+settle()
+turnFor(0.5, { throttle = 1, steer = 1, gallop = false, steering = 'gradual' })
+local _, flipFirst = turnFor(1 / 60, { throttle = 1, steer = -1, gallop = false, steering = 'gradual' })
+check('gradual: right to left does not flip the turn in one frame', flipFirst > 0, flipFirst)
+settle()
 
 -- --- TEST 6: jump is a one-frame edge ------------------------------------
 
@@ -309,6 +380,30 @@ engine.speed = 0
 for _ = 1, 60 do eh.onUpdate(1 / 60) end
 check('standing still on purpose: no stall', stalls == 0, stalls)
 ev.WhyWalk_MountStop({})
+
+-- --- BACKING (2026-12-04): only with a walkback animation -------------------
+ev.WhyWalk_MountStart({ player = rider, turnRate = 2.0 })
+engine.onGround, engine.walkSpeed, engine.speed = true, 100, 0
+ev.WhyWalk_MountControl({ throttle = -1 })
+backs = {}
+for _ = 1, 5 do eh.onUpdate(1 / 60) end
+check('no walkback: S does nothing (movement 0, no steps)', realControls.movement == 0 and #backs == 0,
+      ('%s, %d'):format(tostring(realControls.movement), #backs))
+check('no walkback: the rider stays idle (no reverse pose)', lastState() == 'idle', lastState())
+ev.WhyWalk_MountStop({})
+walkback = true
+ev.WhyWalk_MountStart({ player = rider, turnRate = 2.0 })
+ev.WhyWalk_MountControl({ throttle = -1 })
+backs = {}
+eh.onUpdate(1 / 60)
+check('with a walkback group: engine movement -1, the engine backs it up',
+      realControls.movement == -1 and #backs == 0, ('%s, %d'):format(tostring(realControls.movement), #backs))
+engine.speed = 60
+eh.onUpdate(1 / 60)
+check('...and the rider shows the reverse pose', lastState() == 'reverse', lastState())
+ev.WhyWalk_MountStop({})
+walkback = false
+engine.speed = 0
 
 print(('\n%d passed, %d failed'):format(pass, fail))
 if fail > 0 then os.exit(1) end

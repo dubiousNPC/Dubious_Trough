@@ -41,8 +41,9 @@ though one unlocks the preferred rider-placement backend (see
 
 ## What it does
 
-- **Mounts creatures.** Look at a rideable creature, press Activate, and you're
-  on it. Targeting uses SharedRay, so no extra raycast is issued.
+- **Mounts creatures.** Look at a rideable creature, hold Run and press
+  Activate, and you're on it (2026-12-04; "Mount with" in the settings brings
+  back Activate alone). Targeting uses SharedRay, so no extra raycast is issued.
 - **Steers them.** WASD with a gallop modifier and a jump. Steering is
   translated into the creature's own movement `controls`, so the engine moves
   it -- with its own gait animation, collision, gravity and step handling.
@@ -86,9 +87,11 @@ What it deliberately does *not* do:
 
 | Input | While unmounted | While mounted |
 |---|---|---|
-| **Activate** (your bound key) | Mount the creature you're looking at | Dismount |
-| **Move forward / back** (W / S) | — | Forward / reverse |
-| **Move left / right** (A / D) | — | Steer left / right |
+| **Run + Activate** (hold Run, press Activate) | Mount the creature you're looking at | — |
+| **Activate** (your bound key) | Left to the creature (a companion, a taming mod) | Dismount |
+| **Move forward / back** (W / S) | — | Forward / back up, on a creature that has a backward animation (no vanilla one does) |
+| **Move left / right** (A / D) | — | Steer: the turn builds while held, gentler at a gallop |
+| **Mouse look** | — | Turn in the saddle, up to the look limit (100° by default) |
 | **Run** (Shift) | — | Gallop; with **Always run** on, the other way round |
 | **Auto move** (Q) | — | The mount keeps going forward; again, or forward/back, stops it |
 | **Always run** (Caps Lock) | — | Toggles the pace, as on foot |
@@ -98,6 +101,42 @@ What it deliberately does *not* do:
 
 Movement is read from OpenMW's input actions (2026-11-15), not from the W/A/S/D
 keys, so rebound movement keys work while riding.
+
+### Controls, 2026-12-04
+
+Measured in the engine (`ww_ride_controls`, `ww_mount_chord` in the test
+harness), guar and kagouti:
+
+- **Mounting is Run + Activate.** A plain Activate on a creature is no longer
+  WhyWalk's: it reaches the creature (a companion's inventory, a taming mod's
+  orders). "Run" is the key held, whatever *Always run* says. The first plain
+  Activate at a rideable creature in a session says "Hold Run and press
+  Activate to ride." `I.WhyWalk.claimsActivate` follows the same rule.
+  Settings, *Mount with*: Hold Run + Activate (default) / Activate.
+- **Steering is gradual.** A/D used to set the full turn rate on the first
+  frame and drop it on the frame after release: 149 deg/s on a guar at any
+  pace, so every correction was a lurch. Now the turn eases toward the key:
+  full in 0.25 s standing, 0.45 s walking, 0.7 s galloping, eases off a
+  little quicker, and tops out at 100% / 80% / 55% of the creature's rate.
+  Largest change in one frame: 6-29 deg/s (was 149-160); a quick tap while
+  moving peaks at 18-20 deg/s. Settings, *Steering*: Gradual / Instant.
+- **Backing up needs a backward animation.** No vanilla creature has a
+  `walkback` or `runback` group (14 checked), and the engine moves a creature
+  by its animation, so S moves nothing on them, and does nothing: no
+  scripted slide in its place, and the rider stays idle. A creature WITH a
+  `walkback` group (a mod can add one as an extra animation source, in
+  `animations/<skeleton>/`) backs up under the engine, and the rider shows
+  the reverse pose.
+- **The rider turns in the saddle, no further.** Mouse look turned the whole
+  body: 450 px of mouse put the rider 101 deg off the heading, riding on
+  sideways. In OpenMW the body follows the view, so the view is held: up to
+  *Look limit* (default 100 deg) either side of the heading. 180 = free.
+  Cost (realdata/perf_ww.sh, 3 runs each): the handler returns at once on a
+  frame with no mouse yaw (the ride keeps the rider's angle to the heading),
+  and reads the limit only when the setting changes: 3-4 us a frame riding,
+  about 9 us while the mouse sweeps constantly, 2 us on foot, timer included.
+  The whole of WhyWalk's riding Lua is within run-to-run noise of the
+  upload's (110-150 us a frame under the test harness's software renderer).
 
 Activate and Jump are read through OpenMW's trigger system, so they follow
 whatever you have those actions bound to. (Jump used to be the literal Space
@@ -311,7 +350,8 @@ With **Lua Beast Tamer** installed:
   off, only tamed creatures (and whitelisted ones) carry you. A wild creature
   refuses however docile, with its own message. Without a taming mod the
   setting does nothing, rather than refusing everything.
-- **Activate mounts; Sneak + Activate is Tamer's order** (wait / follow).
+- **Run + Activate mounts; Sneak + Activate is Tamer's order** (wait / follow;
+  since 2026-12-04 a plain Activate is not WhyWalk's at all).
   Both mods read the same Activate press. WhyWalk stays out of a Sneak +
   Activate on a tamed creature. Tamer has to stay out of a plain one: it
   needs one check, `I.WhyWalk.claimsActivate(obj)` (Compatibility, below).

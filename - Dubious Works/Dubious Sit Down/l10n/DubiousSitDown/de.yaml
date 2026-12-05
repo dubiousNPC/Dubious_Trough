@@ -1,0 +1,29 @@
+page: Dubious Sit Down
+page_help: "Mit einer Taste überall sitzen oder liegen. Benötigt 'Zusätzliche Animationsquellen verwenden' (Optionen > Animationen)."
+controls: Steuerung
+hotkey: "Sitzen / hinlegen"
+hotkey_help: "Spielt die Lieblingspose; erneut drücken zum Aufstehen. Alt + diese Taste wechselt zur nächsten Pose und macht sie zur Lieblingspose. Ohne Zuweisung ist keine Taste belegt."
+poses: Posen
+favourite: Lieblingspose
+favourite_help: Die Pose, die die Taste abspielt.
+transitions: Hinsetz- und Aufsteh-Animationen
+transitions_help: Spielt die Übergangsanimationen beim Hinsetzen, Hinlegen und Aufstehen.
+standOnMove: Beim Bewegen aufstehen
+standOnMove_help: Vorwärts, rückwärts, seitwärts gehen oder springen beendet die Pose, wie bei Take a Seat.
+notify: Meldungen anzeigen
+notify_help: Optionale Meldungen. Sonst stehen sie nur im Log.
+rasit6: "Schneidersitz"
+rasit8: "Hände auf Knien"
+rasit7: "Vorgebeugt"
+rasit5: "Knie angezogen"
+rasit1: "Knie umarmt"
+rasit4: "Gelehnt, Knie hoch"
+rasit2: "Auf Hand gestützt"
+rasit3: "Beine ausgestreckt"
+rasitf1: "Beine zur Seite"
+rasitf2: "Auf den Fersen"
+rasitf: "Kniend"
+sleept1: "Liegen: Knie hoch"
+sleept2: "Liegen: gestreckt"
+sleept3: "Liegen: gerollt"
+sleept4: "Liegen: Rücken"

@@ -1,0 +1,29 @@
+page: Dubious Sit Down
+page_help: "Sit or lie down anywhere with one hotkey. Needs 'Use additional animation sources' (Options > Animations)."
+controls: Controls
+hotkey: "Sit / lie down"
+hotkey_help: "Plays your favourite pose; press again to get up. Alt + this key switches to the next pose and makes it the favourite. No key is bound until you choose one."
+poses: Poses
+favourite: Favourite pose
+favourite_help: The pose the hotkey plays.
+transitions: Sit-down and get-up animations
+transitions_help: Play the sit-down and get-up clips when sitting or lying down and when getting up.
+standOnMove: Stand up when moving
+standOnMove_help: Moving forward, back, sideways or jumping ends the pose, like Take a Seat.
+notify: Show messages
+notify_help: Optional messages. Otherwise they are only written to the log.
+rasit6: "Cross-legged"
+rasit8: "Hands on knees"
+rasit7: "Hunched"
+rasit5: "Knees up"
+rasit1: "Hugging knees"
+rasit4: "Leaning, knee up"
+rasit2: "Leaning on a hand"
+rasit3: "Leaning, legs out"
+rasitf1: "Legs to the side"
+rasitf2: "On the heels"
+rasitf: "Kneeling"
+sleept1: "Lie: knee raised"
+sleept2: "Lie: stretched"
+sleept3: "Lie: curled up"
+sleept4: "Lie: on the back"
