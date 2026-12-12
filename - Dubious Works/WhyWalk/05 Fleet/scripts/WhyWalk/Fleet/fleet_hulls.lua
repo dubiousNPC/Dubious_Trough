@@ -53,11 +53,16 @@
                     hull carries crew (Stormrider's crew number)
             guests  seats for your followers while under way
 
-    ORIENTATION (2026-11-26). The Redguard ship's bow is +Y (the oculus decal
-    hf_boat_eye02 on Hull.001, the lateen tack, the steering oar at the other
-    end) and the Bosmer ship's is +X (its fin is the rudder, at -X; the wide
-    end with the figurehead is the prow, confirmed in game). Phase 1 had both
-    the wrong way round.
+    ORIENTATION (2026-11-26, Redguard corrected 2026-12-11). The Redguard
+    ship's bow is -Y: the long raked stem that sweeps up to 373 at mesh y
+    -1040, the hull narrowing to it; the stern is the broad, high, square
+    poop deck (319, the full beam to y 720) over the cabin, the usual
+    lateen-rigged (dhow-like) shape. 2026-11-26 read it the other way, from
+    the oculus decal and the long oar at -Y: in game she then sailed stern
+    first with her helm at the bow (reported 2026-12-11). The helm is now on
+    the poop deck, the anchor on the foredeck at the stem. The Bosmer ship's
+    bow is +X (its fin is the rudder, at -X; the wide end with the figurehead
+    is the prow, confirmed in game).
 ]]
 
 local M = {}
@@ -133,9 +138,6 @@ M.HULLS = {
         bow = '+x', float = 20,
         ends = { bow = 972, stern = -1298, halfBeam = 330 }, draft = 206,
         deckZ = 172,
-        -- no tiller bar is modelled: the helm stands just abaft the post on
-        -- the centre line aft (mesh x -840..-900, up to 95 above the deck),
-        -- over the fin rudder (Plane.002); the deck there is level (178-180)
         zones = {
             mast   = { stand = { x = 60, y = 0, z = 177 }, fixture = { x = 140, y = 0 }, r = 70 },
             -- rests 7 further aft than the old -935 (measured 2026-12-03)
@@ -154,16 +156,15 @@ M.HULLS = {
     },
     redguard = {
         name = 'Redguard Ship', mesh = 'ex_rga_ship_01.nif', price = 20000,
-        bow = '+y', float = 0,
-        ends = { bow = 885, stern = -1064, halfBeam = 220 }, draft = 228,
+        bow = '-y', float = 0,
+        ends = { bow = -1064, stern = 885, halfBeam = 220 }, draft = 228,
         deckZ = 153,
         zones = {
-            -- stand points where a body rests (probed 2026-12-03): at the old
-            -- mast spot (0, -30) the body was pushed 10 aft; at the old tiller
-            -- spot (-110, -480) it stood ON the steering oar, 21 above the deck
             mast   = { stand = { x = 0, y = -50, z = 155 }, fixture = { x = 4, y = 65 }, r = 60 },
-            tiller = { stand = { x = -90, y = -480, z = 156 }, fixture = { x = -165, y = -540 }, r = 65 },
-            anchor = { stand = { x = 0, y = 650, z = 322 }, fixture = { x = 0, y = 720 }, r = 90 },
+            -- the helm on the poop deck, at the stern rail (2026-12-11)
+            tiller = { stand = { x = 0, y = 660, z = 322 }, fixture = { x = 0, y = 770 }, r = 70 },
+            -- the anchor on the foredeck, at the foot of the stem
+            anchor = { stand = { x = 0, y = -600, z = 198 }, fixture = { x = 0, y = -760 }, r = 90 },
         },
         stations = {
             crew   = { { x = -60, y = -250, z = 156 }, { x = 81, y = -300, z = 156 },

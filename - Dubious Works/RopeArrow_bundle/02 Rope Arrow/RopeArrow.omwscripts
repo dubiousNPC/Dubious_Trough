@@ -1,0 +1,6 @@
+# Milestone 4: native traversal, clearance, camera ownership, and rope publication.
+GLOBAL: scripts/RopeArrow/settingsGlobal.lua
+GLOBAL: scripts/RopeArrow/global.lua
+PLAYER: scripts/RopeArrow/player.lua
+CUSTOM: scripts/RopeArrow/customAnchor.lua
+MENU: scripts/RopeArrow/menu.lua

@@ -45,11 +45,12 @@ check('bosmer: the tiller (mesh x -880, over the fin) is aft', b.ship.helm.y < -
 check('bosmer: the crew seat at mesh x -700 is aft', b.ship.crew[1].y < -600, b.ship.crew[1].y)
 check('bosmer: the mast (mesh x 60) is amidships', math.abs(b.ship.zones.mast.stand.y - 60) < 1)
 check('bosmer: bow and stern ends', near(b.ship.bowY, 972) and near(b.ship.sternY, -1298))
--- the redguard ship's bow is +Y (the oculus decal, the lateen tack)
+-- the redguard ship's bow is -Y (the raked stem; the poop deck is the
+-- stern), corrected 2026-12-11: she sailed stern first with her helm forward
 local rg = hulls.HULLS.redguard
-check('redguard: no turn (bow +y)', near(rg.yawOffset, 0), rg.yawOffset)
-check('redguard: the steering oar (mesh y -480) is aft', rg.ship.helm.y < -400, rg.ship.helm.y)
-check('redguard: the anchor on the foredeck is forward', rg.ship.zones.anchor.stand.y > 600)
+check('redguard: half a turn (bow -y)', near(rg.yawOffset, math.pi), rg.yawOffset)
+check('redguard: the helm on the poop deck (mesh y +660) is aft', rg.ship.helm.y < -600, rg.ship.helm.y)
+check('redguard: the anchor at the stem (mesh y -600) is forward', rg.ship.zones.anchor.stand.y > 550, rg.ship.zones.anchor.stand.y)
 local d = hulls.HULLS.deship
 check('deship: the poop-deck helm (mesh y +760) is aft', d.ship.helm.y < -700, d.ship.helm.y)
 check('deship: a port-side seat faces inboard (starboard, +yaw)', d.ship.crew[1].x > 0 and near(d.ship.crew[1].yaw, -math.pi / 2)

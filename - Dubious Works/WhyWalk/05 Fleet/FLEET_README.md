@@ -116,8 +116,10 @@ under new names, so its numbers come with them.
 | Dunmer Ship | `x/ex_de_ship.nif` (vanilla) | 30000 | 8 | 12 | 3 | 3 | 3 | 0.8 / 0.4 | 150 / 45 |
 
 Orientation (fixed 2026-11-26): the Bosmer Ship's bow is the wide end with the
-figurehead (mesh +X; her fin at -X is the rudder), and the Redguard Ship's
-bow is mesh +Y (the oculus). Phase 1 sailed both stern first.
+figurehead (mesh +X; her fin at -X is the rudder). The Redguard Ship's bow
+is mesh -Y, the long raked stem; her stern is the high square poop deck over
+the cabin (corrected 2026-12-11: from 2026-11-26 she sailed stern first with
+her helm at the bow).
 
 Measured stations (mesh frame, checked in the engine for floor, headroom and
 reach to the fixture):
@@ -127,7 +129,7 @@ reach to the fixture):
 | Longboat | amidships | rudder head, aft | anywhere |
 | Dunmer Small Ship | foremast | inside the stern cabin, at the tiller bar | the bow post |
 | Bosmer Ship | the mast | aft, behind the centre-line post over the fin | anywhere |
-| Redguard Ship | the mast | the steering oar | the foredeck |
+| Redguard Ship | the mast | the poop deck, at the stern rail | the foredeck, at the stem |
 | Dunmer Ship | the mainmast | the poop deck between the oar handles | the bitts at the bow |
 
 Meshes are found by file name in the load order (any record using them, then

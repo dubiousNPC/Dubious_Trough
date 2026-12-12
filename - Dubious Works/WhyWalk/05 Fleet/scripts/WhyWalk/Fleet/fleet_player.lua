@@ -82,6 +82,21 @@ I.Settings.registerGroup {
           name = 'settings_tooltips_name', description = 'settings_tooltips_description' },
         { key = 'anchorAnywhere', renderer = 'checkbox', default = false,
           name = 'settings_anchor_name', description = 'settings_anchor_description' },
+        -- the sailing HUD (2026-12-11)
+        { key = 'hudShow', renderer = 'checkbox', default = true,
+          name = 'settings_hud_show_name', description = 'settings_hud_show_description' },
+        { key = 'hudLocked', renderer = 'checkbox', default = true,
+          name = 'settings_hud_locked_name', description = 'settings_hud_locked_description' },
+        { key = 'hudX', renderer = 'number', default = 50, argument = { min = 0, max = 100 },
+          name = 'settings_hud_x_name', description = 'settings_hud_xy_description' },
+        { key = 'hudY', renderer = 'number', default = 97, argument = { min = 0, max = 100 },
+          name = 'settings_hud_y_name', description = 'settings_hud_xy_description' },
+        { key = 'hudTextSize', renderer = 'number', default = 16, argument = { integer = true, min = 10, max = 32 },
+          name = 'settings_hud_size_name', description = 'settings_hud_size_description' },
+        { key = 'hudBackground', renderer = 'checkbox', default = true,
+          name = 'settings_hud_bg_name', description = 'settings_hud_bg_description' },
+        { key = 'hudCompact', renderer = 'checkbox', default = false,
+          name = 'settings_hud_compact_name', description = 'settings_hud_compact_description' },
     },
 }
 local settings = storage.playerSection(GROUP)
@@ -423,6 +438,8 @@ end
 -- THE HUD (under way)
 -- ---------------------------------------------------------------------------
 local hud = nil
+local lastHudStatus = nil
+local hudDrag = nil      -- { from = mouse position at press, x, y = HUD position then }
 
 local function hudText(s)
     local lines = {}
@@ -434,6 +451,7 @@ local function hudText(s)
         speed = string.format('%.1f', s.speedf),
         ups = math.floor(logic.unitsPerSecond(s.speedf) + 0.5),
     })
+    if setting('hudCompact', false) then return table.concat(lines, '\n') end
     if s.windFrom and s.offWind then
         -- the wind against the bow: where it comes from, and the point of sail
         lines[#lines + 1] = l10n('hud_wind', {
@@ -453,15 +471,69 @@ local function hideHud()
     if hud then hud:destroy(); hud = nil end
 end
 
-local function showHud(s)
+-- Where the HUD sits: settings hudX / hudY, percent of the screen. The
+-- anchor follows the position (0 % pins its left or top edge, 100 % its
+-- right or bottom), so it stays on screen wherever it is put. Unlocked, it
+-- sits on the Modal layer and a left-button drag (with any menu open, so the
+-- cursor shows) moves it, saving on release, as FLOW 1.4's debug HUD and
+-- TimeHUD do. Locked, it is back on the HUD layer and takes no clicks.
+local function hudPos()
+    local x = math.max(0, math.min(100, tonumber(setting('hudX', 50)) or 50)) / 100
+    local y = math.max(0, math.min(100, tonumber(setting('hudY', 97)) or 97)) / 100
+    if hudDrag then x, y = hudDrag.x, hudDrag.y end
+    return x, y
+end
+
+local showHud
+local function hudEvents()
+    if setting('hudLocked', true) then return nil end
+    local function screen()
+        local ok, sz = pcall(ui.screenSize)
+        return ok and sz or util.vector2(1280, 720)
+    end
+    return {
+        mousePress = async:callback(function(e)
+            if e.button ~= 1 then return end
+            local x, y = hudPos()
+            hudDrag = { from = e.position, x0 = x, y0 = y, x = x, y = y }
+        end),
+        mouseMove = async:callback(function(e)
+            if not hudDrag then return end
+            local sz = screen()
+            local d = e.position - hudDrag.from
+            hudDrag.x = math.max(0, math.min(1, hudDrag.x0 + d.x / sz.x))
+            hudDrag.y = math.max(0, math.min(1, hudDrag.y0 + d.y / sz.y))
+            if lastHudStatus then showHud(lastHudStatus) end
+        end),
+        mouseRelease = async:callback(function(e)
+            if not hudDrag or e.button ~= 1 then return end
+            local x, y = hudDrag.x, hudDrag.y
+            hudDrag = nil
+            settings:set('hudX', math.floor(x * 1000 + 0.5) / 10)
+            settings:set('hudY', math.floor(y * 1000 + 0.5) / 10)
+        end),
+    }
+end
+
+showHud = function(s)
+    lastHudStatus = s
+    if not setting('hudShow', true) then return hideHud() end
     if I.UI and I.UI.isHudVisible and not I.UI.isHudVisible() then return hideHud() end
+    local x, y = hudPos()
+    local locked = setting('hudLocked', true)
+    local size = math.floor(tonumber(setting('hudTextSize', 16)) or 16)
+    local boxed = setting('hudBackground', true) or not locked
     local layout = {
-        layer = 'HUD',
-        template = I.MWUI.templates.boxTransparent,
-        props = { relativePosition = util.vector2(0.5, 0.97), anchor = util.vector2(0.5, 1) },
+        layer = locked and 'HUD' or 'Modal',
+        -- text only: a Flex sizes itself to the text (a bare widget has no size)
+        type = (not boxed) and ui.TYPE.Flex or nil,
+        template = boxed and I.MWUI.templates.boxTransparent or nil,
+        props = { relativePosition = util.vector2(x, y), anchor = util.vector2(x, y) },
+        events = hudEvents(),
         content = ui.content {
             { type = ui.TYPE.Text, template = I.MWUI.templates.textNormal,
-              props = { text = hudText(s), multiline = true, textAlignH = ui.ALIGNMENT.Center } },
+              props = { text = hudText(s), multiline = true, textSize = size,
+                        textAlignH = ui.ALIGNMENT.Center } },
         },
     }
     if hud then hud.layout = layout; hud:update() else hud = ui.create(layout) end
@@ -772,6 +844,10 @@ end
 
 settings:subscribe(async:callback(function(_, key)
     if key == nil or key == 'anchorAnywhere' then sendSettings() end
+    if (key == nil or tostring(key):find('^hud')) and sailing and lastHudStatus then
+        -- the layer changes with the lock: build it afresh
+        hideHud(); showHud(lastHudStatus)
+    end
     if key == nil or key == 'zoneTooltips' then hideCard() end
 end))
 

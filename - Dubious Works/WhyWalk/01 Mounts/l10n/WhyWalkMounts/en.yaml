@@ -166,7 +166,8 @@ size_huge_anim_name: "Huge: pose"
 # 2026-12-04: Run + Activate to mount; gradual steering; the rider's look limit
 riding_chord_name: "Mount with"
 riding_chord_description: |-
-  How you climb onto a creature. Hold Run + Activate: a plain Activate is left to whatever else uses it (a companion's inventory, a taming mod's orders). Activate: the old way. Dismounting is Activate (or X) either way.
+  How you climb onto a creature. Hold Sneak + Activate (default; on a controller, L3 held or toggled on, then A) or hold Run + Activate: a plain Activate is left to whatever else uses it (a companion's inventory, a taming mod's orders). Activate: the old way. Dismounting is Activate (or X) either way.
+sneak_activate: "Hold Sneak + Activate"
 run_activate: "Hold Run + Activate"
 activate: "Activate"
 riding_steering_name: "Steering"
@@ -178,3 +179,44 @@ riding_looklimit_name: "Look limit while riding (degrees)"
 riding_looklimit_description: |-
   How far you can turn in the saddle from the way your mount faces. Beyond it the view stops, so you never ride sideways or backwards. 180 lets you turn freely.
 msg_hold_run: "Hold Run and press Activate to ride."
+msg_hold_run_activate: "Hold Run and press Activate to ride."
+msg_hold_sneak_activate: "Hold Sneak and press Activate to ride."
+
+# 2026-12-11: the Ride hotkey and hotkeys-only mode
+riding_activation_name: "Mount and dismount with"
+riding_activation_description: |-
+  Activate: the chord above gets you on, Activate gets you off, and the Ride hotkey does both. Hotkeys: only the Ride hotkey; Activate is left entirely to the game and other mods (orders, inventories, dialogue), on foot and in the saddle.
+activate_and_hotkey: "Activate and the Ride hotkey"
+hotkeys: "The Ride hotkey only"
+riding_hotkey_name: "Ride hotkey"
+riding_hotkey_description: |-
+  Mount the creature you are looking at, or get off. Bind a key, mouse button or controller button. A button that also opens the inventory (a controller's B) does not open it when it mounts or dismounts.
+trigger_ride_name: "WhyWalk: ride / dismount"
+trigger_ride_description: "Mount the creature you are looking at, or get off."
+
+
+# 2026-12-12: thrown, ride hints (tooltips: I.WhyWalk.getRideInfo)
+riding_throw_name: "Thrown when the mount is hit"
+riding_throw_description: |-
+  A hit on the creature you ride may throw you off. The chance per hit rises with how loaded the mount is (your encumbrance against its capacity) and with its level against yours; your Acrobatics and Luck lower it. A mount that goes down (Best Friends Forever's Immortality) always throws you. All mounts, untamed only (Lua Beast Tamer), or never.
+throw_all: "All mounts"
+throw_untamed: "Untamed mounts only"
+throw_off: "Never"
+riding_throw_chance_name: "Throw chance multiplier"
+riding_throw_chance_description: "Scales the chance of being thrown per hit (1 = as described, 0 = never, 3 = three times as often, at most 95%)."
+riding_well_tamed_name: "Well tamed at Tamer level"
+riding_well_tamed_description: |-
+  With Lua Beast Tamer: a tamed creature's chance of throwing you falls with its Tamer level (which climbs as you gain levels together) and reaches nothing at this level. 0: tamed creatures get no protection.
+msg_thrown: "%{name} throws you off!"
+msg_thrown_downed: "%{name} goes down and you are thrown off!"
+hint_ride_sneak_activate: "Sneak + Activate: ride"
+hint_ride_run_activate: "Run + Activate: ride"
+hint_ride_activate: "Activate: ride"
+hint_ride_hotkey: "Ride hotkey: ride"
+hint_dismount: "Activate: dismount"
+hint_dismount_hotkey: "Ride hotkey: dismount"
+hint_no_blacklisted: "Can't be ridden"
+hint_no_not_a_mount: "Not a mount (Free ride is off)"
+hint_no_not_tamed: "Tame it first to ride it"
+hint_no_size_off: "Too big or too small to ride (its size is switched off)"
+hint_no_not_creature: ""

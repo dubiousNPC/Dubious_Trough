@@ -87,8 +87,9 @@ What it deliberately does *not* do:
 
 | Input | While unmounted | While mounted |
 |---|---|---|
-| **Run + Activate** (hold Run, press Activate) | Mount the creature you're looking at | — |
-| **Activate** (your bound key) | Left to the creature (a companion, a taming mod) | Dismount |
+| **Sneak + Activate** (hold Sneak, or toggle it on, then press Activate; settings can make it Run + Activate) | Mount the creature you're looking at | — |
+| **Ride hotkey** (unbound until you bind it: key, mouse or controller button) | Mount the creature you're looking at, no chord | Dismount |
+| **Activate** (your bound key) | Left to the creature (a companion, a taming mod) | Dismount (not with *Mount and dismount with: the Ride hotkey only*) |
 | **Move forward / back** (W / S) | — | Forward / back up, on a creature that has a backward animation (no vanilla one does) |
 | **Move left / right** (A / D) | — | Steer: the turn builds while held, gentler at a gallop |
 | **Mouse look** | — | Turn in the saddle, up to the look limit (100° by default) |
@@ -101,6 +102,26 @@ What it deliberately does *not* do:
 
 Movement is read from OpenMW's input actions (2026-11-15), not from the W/A/S/D
 keys, so rebound movement keys work while riding.
+
+### Controls, 2026-12-11
+
+- **Sneak + Activate is the default chord**, for controllers: OpenMW 0.52 has
+  no Run button on a gamepad (Run there is the left stick pushed past half),
+  but Sneak is L3, held or toggled. Held Sneak or *Toggle sneak* on both
+  count; Sneak is switched off once you are in the saddle. *Mount with* still
+  offers Hold Run + Activate and plain Activate.
+- **The Ride hotkey** (`WhyWalk_Ride`, a Lua trigger) mounts what you look at,
+  or gets you off, with no chord. Bind it in WhyWalk's Riding settings, to a
+  keyboard key, a mouse button or a controller button.
+- **Mount and dismount with: the Ride hotkey only.** Activate is then never
+  WhyWalk's, on foot or in the saddle: it goes to the game and other mods
+  (a taming mod's orders, a companion's inventory, dialogue).
+- **No inventory from a WhyWalk press.** A hotkey on a button that also opens
+  the inventory (a controller's B) closes the inventory it opened; and a
+  mounting press, or Activate on your own mount, never also runs the
+  creature's standard activation (a companion's inventory, a script).
+  `I.WhyWalk.shouldSuppressInventory()` is there for menu mods that open
+  their own inventory on that button.
 
 ### Controls, 2026-12-04
 
@@ -350,14 +371,49 @@ With **Lua Beast Tamer** installed:
   off, only tamed creatures (and whitelisted ones) carry you. A wild creature
   refuses however docile, with its own message. Without a taming mod the
   setting does nothing, rather than refusing everything.
-- **Run + Activate mounts; Sneak + Activate is Tamer's order** (wait / follow;
-  since 2026-12-04 a plain Activate is not WhyWalk's at all).
-  Both mods read the same Activate press. WhyWalk stays out of a Sneak +
-  Activate on a tamed creature. Tamer has to stay out of a plain one: it
-  needs one check, `I.WhyWalk.claimsActivate(obj)` (Compatibility, below).
-  Without it, mounting a tamed creature also tells it to wait, and the
-  dismount tells it to follow again.
+- **The shared keys (Tamer build 2026-11-24).** Tamer gives the wait / follow
+  order on a plain Activate at a tamed creature and pets it (heals) on Run;
+  its *Swap actions* setting swaps the two. WhyWalk mounts on Run held +
+  Activate, and while riding takes Activate (dismount) and Run (gallop).
+  Every one of those presses reaches both mods, and neither can stop the
+  other's handler, so Tamer has to ask: one check, `I.WhyWalk.claimsInput(id,
+  obj)` (Compatibility, below). Measured without it: mounting a tamed
+  creature gives the order, the dismount gives it back, and every Run tap
+  while riding pets the mount. With it, all of that stops, and the plain
+  keys on foot stay Tamer's. One overlap is left: the chord's own Run press,
+  which comes before the Activate, still pets (or, with *Swap actions*, gives
+  the order).
 - Tamed is read from `I.Tamer.isTamed(obj)` (Tamer's player interface, v1).
+
+### Thrown off, waiting, tooltips (2026-12-12)
+
+- **Thrown when the mount is hit.** Each hit that hurts the mount (melee,
+  ranged or spell, through `I.Combat`) rolls to throw the rider:
+
+  `chance = (0.10 + 0.35·load + 0.30·level − 0.15·Acrobatics − 0.10·Luck) ×
+  Throw chance × tamed factor`, kept within 0 to 0.95, where
+  - *load* = your encumbrance over the mount's carrying capacity (0 at none,
+    1 at 1.5 × capacity),
+  - *level* = creature level over your level (1 at twice yours),
+  - *Acrobatics* and *Luck* are yours, over 100,
+  - *tamed factor* = 1 for a wild creature, falling to 0 at the Tamer level
+    set by **Well tamed at level** (default 6): a creature tamed that long
+    never throws.
+
+  You land beside the mount, on the side away from the attacker. With FLOW
+  (`I.Flow.thrown`, FLOW v3) the fall is FLOW's Stumble, a tumble with high
+  Acrobatics; without it the vanilla knockdown plays. Settings: **Thrown when
+  the mount is hit** (always / wild creatures only / never), **Throw chance**
+  (a multiplier, 0 to 3).
+- **Best Friends Forever.** A mount BFF puts down (its Immortality) always
+  throws you off, and keeps its AI off until BFF revives it.
+- **Waiting.** A tamed creature told to wait and then ridden waits where you
+  get off, not back where it was told (Tamer patch 2026-12-12,
+  `Tamer_WaitHere`). Measured with a 400 wander: before, it walked back to the
+  old spot (60 away within 30 s); after, it stayed within 330 of the dismount.
+- **Tooltips.** `I.WhyWalk.getRideInfo(obj)` says whether a creature can be
+  ridden and why not, with the hint to show. Tamer's card (patch 2026-12-12)
+  shows it as a line.
 
 ### Placeholders
 
@@ -691,14 +747,47 @@ released, because the movement override is one flag shared by every mod.
 changes.
 
 **Lua Beast Tamer**: tamed creatures can be ridden with Free ride off, and
-optionally only they (*Tamed creatures*, above). Tamer's Activate order needs
-one line to skip the presses WhyWalk takes:
+optionally only they (*Tamed creatures*, above). Tamer's key handler
+(`onInputAction` in `tamer_player.lua`) needs one check, first thing, to skip
+the presses WhyWalk takes:
 
-    if I.WhyWalk and I.WhyWalk.claimsActivate and I.WhyWalk.claimsActivate(obj) then return end
+    if I.WhyWalk and I.WhyWalk.claimsInput then
+        local ray = I.SharedRay and I.SharedRay.get()
+        if I.WhyWalk.claimsInput(id, ray and ray.hitObject) then return end
+    end
 
-`I.WhyWalk` (player, v1): `isMounted()`, `claimsActivate(obj)` (true while
-riding, or when a press at `obj` now would mount it; synchronous, so handler
-order does not matter), `isTamed(obj)`.
+**Animated Levitation 1.0** publishes a switch for mods that hold a Levitate
+for their own reasons (`I.AnimatedLevitation.deactivate` / `activate`).
+WhyWalk uses it: off for the ride, on again after, so the rider is not posed
+as flying and a real Levitate on foot still animates. Animated Levitation
+0.2 has no switch: it poses the rider's arms (it can read the hooks below).
+**Flight Animated** only flies above magnitude 2, and the rider's Levitate is
+1 (the WhyWalk Levitate rule), so it never reacts to a ride.
+
+### For other mods: the hooks
+
+Ask WhyWalk instead of being patched. `I.WhyWalk` (player, **v3**):
+
+| | |
+|---|---|
+| `isMounted()` | riding now |
+| `getMount()`, `isMount(obj)` | the creature being ridden |
+| `getPhase()` | `'none'`, `'mounting'` (asked, not yet on), `'mounted'`, `'dismounting'` |
+| `getLevitation()` | the Levitate magnitude WhyWalk holds on the rider (0 or 1): subtract it before treating the player as levitating |
+| `claimsInput(action, obj)` | is a press of `action` now WhyWalk's? `action` is an `input.ACTION` value or its name. Riding or getting on/off: Activate, Run, Sneak and Jump. On foot: Activate only with the mount chord held at a creature WhyWalk would ride. Synchronous, so handler order does not matter. |
+| `claimsActivate(obj)` | v1, the Activate case of the above |
+| `isTamed(obj)` | via Lua Beast Tamer |
+| `getRideInfo(obj)` | v3: `{ rideable, reason, category, mountType, tamed, ridden, hint }`; `reason` when not: `not_creature`, `blacklisted`, `not_a_mount`, `not_tamed`, `size_off`; `hint` is the line for a tooltip |
+
+Events to the player's scripts: **`WhyWalk_Thrown`** `{ mount, attacker,
+impact, downed, bearing }` when thrown, and **`WhyWalk_ThrowRoll`** `{ chance,
+roll, parts }` on every roll. WhyWalk listens for
+**`BestFriendsForever_followerDown`** (global).
+
+The same state, pushed: **`WhyWalk_RiderState`** is sent to the player's
+scripts and to global scripts on every change of phase, with `{ phase,
+mounted, mount, levitation, player }`. A levitation, idle or climbing mod
+switches its effect off on `mounted` and back on at `none`.
 
 The mount records from the Boar, Nix, Strident and Sky Render riding ESPs are
 recognised, so those creatures work as WhyWalk mounts if their ESPs are loaded.

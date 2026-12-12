@@ -49,6 +49,19 @@ local L10N_CONTEXT   = "WhyWalkMounts"
 local SETTINGS_PAGE  = "WhyWalk"
 local SETTINGS_GROUP = "SettingsWhyWalkRiding"
 
+
+-- The Ride hotkey (2026-12-11): mount what you look at, or get off. A Lua
+-- trigger, so it binds to a keyboard key, a mouse button or a controller
+-- button in the settings below. With "Mount and dismount with" set to
+-- hotkeys, it is the only way on and off, and Activate is left alone.
+local RIDE_TRIGGER = "WhyWalk_Ride"
+if not (input.triggers and input.triggers[RIDE_TRIGGER]) and input.registerTrigger then
+    input.registerTrigger {
+        key = RIDE_TRIGGER, l10n = L10N_CONTEXT,
+        name = "trigger_ride_name", description = "trigger_ride_description",
+    }
+end
+
 I.Settings.registerGroup {
     key              = SETTINGS_GROUP,
     page             = SETTINGS_PAGE,
@@ -108,8 +121,48 @@ I.Settings.registerGroup {
             name        = "riding_chord_name",
             description = "riding_chord_description",
             renderer    = "select",
-            default     = "run_activate",
-            argument    = { l10n = L10N_CONTEXT, items = { "run_activate", "activate" } },
+            default     = "sneak_activate",
+            argument    = { l10n = L10N_CONTEXT, items = { "sneak_activate", "run_activate", "activate" } },
+        },
+        {
+            key         = "ACTIVATION_MODE",
+            name        = "riding_activation_name",
+            description = "riding_activation_description",
+            renderer    = "select",
+            default     = "activate_and_hotkey",
+            argument    = { l10n = L10N_CONTEXT, items = { "activate_and_hotkey", "hotkeys" } },
+        },
+        {
+            key         = "THROW_MODE",
+            name        = "riding_throw_name",
+            description = "riding_throw_description",
+            renderer    = "select",
+            default     = "throw_all",
+            argument    = { l10n = L10N_CONTEXT, items = { "throw_all", "throw_untamed", "throw_off" } },
+        },
+        {
+            key         = "THROW_CHANCE",
+            name        = "riding_throw_chance_name",
+            description = "riding_throw_chance_description",
+            renderer    = "number",
+            default     = 1,
+            argument    = { min = 0, max = 3 },
+        },
+        {
+            key         = "WELL_TAMED_LEVEL",
+            name        = "riding_well_tamed_name",
+            description = "riding_well_tamed_description",
+            renderer    = "number",
+            default     = 6,
+            argument    = { integer = true, min = 0, max = 50 },
+        },
+        {
+            key         = "RIDE_HOTKEY",
+            name        = "riding_hotkey_name",
+            description = "riding_hotkey_description",
+            renderer    = "inputBinding",
+            default     = RIDE_TRIGGER,
+            argument    = { type = "trigger", key = RIDE_TRIGGER },
         },
         {
             key         = "STEERING",
@@ -229,10 +282,15 @@ local function tamedOnly()
     return tamer() ~= nil and ridingSettings:get("TAMED_ONLY") == true
 end
 
--- Sneak + Activate on a tamed creature is the taming mod's order (wait /
--- follow), not a mount: both mods read the same Activate press.
+-- Sneak held (or toggled on: a controller's L3 click) is the default mount
+-- chord. Until 2026-12-11 Sneak + Activate on a tamed creature was left to
+-- Lua Beast Tamer; Tamer's orders are a plain Activate now and it asks
+-- I.WhyWalk.claimsInput, so that exemption is gone.
 local function sneaking()
-    return input.isActionPressed(input.ACTION.Sneak)
+    if input.isActionPressed(input.ACTION.Sneak) then return true end
+    local ok, v = pcall(input.getBooleanActionValue, 'Sneak')
+    if ok and v then return true end
+    return self.controls ~= nil and self.controls.sneak == true
 end
 
 local function categoryEnabled(cat)
@@ -261,6 +319,9 @@ local freeRiding     = false
 local mountType      = nil
 local controlsLocked = false
 local levitationAdded = false
+local currentMount   = nil   -- the creature being ridden (I.WhyWalk.getMount)
+local riderPhase     = 'none'  -- none | mounting | mounted | dismounting
+local mountingToken  = nil
 
 local autoMove = false     -- the AutoMove key: the mount keeps going forward
 local mountFlies = false
@@ -300,8 +361,24 @@ end
 -- LEVITATION
 -- ---------------------------------------------------------------------------
 
+-- The rider is held up by a Levitate effect of magnitude 1 (the WhyWalk
+-- Levitate rule: 2 or less, so Flight Animated, which flies above 2, never
+-- takes it for flight). Mods that animate levitation can tell it apart with
+-- I.WhyWalk.getLevitation() or the WhyWalk_RiderState event (README, "For
+-- other mods"). Animated Levitation 1.0 publishes its own switch for exactly
+-- this (I.AnimatedLevitation.deactivate / activate), so it is used here:
+-- off for the ride, on again after, which also clears its "deactivated" flag
+-- so a later real Levitate spell animates.
+local function animatedLevitation(on)
+    local AL = I.AnimatedLevitation
+    if not AL then return end
+    local f = on and AL.activate or AL.deactivate
+    if type(f) == 'function' then pcall(f) end
+end
+
 local function addLevitation()
     if not TUNING.useLevitation or levitationAdded then return end
+    animatedLevitation(false)
     types.Actor.activeEffects(self):modify(1, core.magic.EFFECT_TYPE.Levitate)
     levitationAdded = true
 end
@@ -310,6 +387,20 @@ local function removeLevitation()
     if not levitationAdded then return end
     types.Actor.activeEffects(self):modify(-1, core.magic.EFFECT_TYPE.Levitate)
     levitationAdded = false
+    animatedLevitation(true)
+end
+
+-- WhyWalk_RiderState: sent to the player's own scripts and to global scripts
+-- whenever the rider's phase changes. { phase = 'mounting' | 'mounted' |
+-- 'dismounting' | 'none', mounted = bool, mount = creature or nil,
+-- levitation = the Levitate magnitude WhyWalk holds on the rider (0 or 1) }.
+local function broadcastRiderState(phase)
+    if riderPhase == phase then return end
+    riderPhase = phase
+    local data = { phase = phase, mounted = phase == 'mounted' or phase == 'dismounting',
+        mount = currentMount, levitation = levitationAdded and 1 or 0, player = self.object }
+    self.object:sendEvent('WhyWalk_RiderState', data)
+    core.sendGlobalEvent('WhyWalk_RiderState', data)
 end
 
 -- ---------------------------------------------------------------------------
@@ -427,7 +518,6 @@ local function findMountTarget()
        or (shared.isBlacklisted(obj.recordId) and not isWhitelisted(obj.recordId)) then
         return nil, "blacklisted"
     end
-    if sneaking() and isTamed(obj) then return nil, "order" end
 
     local mt = shared.getMountType(obj.recordId)
     if mt then return obj, mt, false end
@@ -446,6 +536,8 @@ local function onMounted(data)
     mountFlies = data and data.flies == true or false
     autoMove   = false
     followReset(data and data.mount)
+    -- a toggled Sneak (the chord) would otherwise still be on after the ride
+    if self.controls then self.controls.sneak = false end
 
     -- Seeded from what is held now: an action handler fires on a CHANGE, so
     -- W held through the climb-on would otherwise not count until re-pressed.
@@ -461,6 +553,8 @@ local function onMounted(data)
     flowYield(true)
     lockControls()
     addLevitation()
+    currentMount = data and data.mount or nil
+    broadcastRiderState('mounted')
 
     self.object:sendEvent('WhyWalk_AnimMounted', {
         mount = data and data.mount, mountType = mountType, freeRide = freeRiding,
@@ -472,9 +566,22 @@ end
 
 local function onDismountStart(data)
     self.object:sendEvent('WhyWalk_AnimDismountStart', data or {})
+    broadcastRiderState('dismounting')
 end
 
-local function onDismounted()
+-- AI WAITING (2026-12-12). A ridden creature's AI is off and comes back on at
+-- the dismount, when Lua Beast Tamer's Wander package for a creature told to
+-- wait would walk it back to the spot it was told to wait at. Tamer
+-- re-anchors the wait where you got off (Tamer_WaitHere; I.Tamer.waitHere
+-- says the build has it). A following creature needs nothing.
+local function reanchorTamerWait(m)
+    if not (m and m:isValid() and I.Tamer and I.Tamer.waitHere and isTamed(m)) then return end
+    local ok, info = pcall(function() return I.Tamer.getInfo(m) end)
+    if ok and info and info.waiting then m:sendEvent('Tamer_WaitHere', {}) end
+end
+
+local function onDismounted(data)
+    reanchorTamerWait(currentMount)
     mounted, freeRiding, mountType = false, false, nil
     mountFlies, autoMove = false, false
     followReset(nil)
@@ -487,9 +594,35 @@ local function onDismounted()
     removeLevitation()
     flowYield(false)
     self.object:sendEvent('WhyWalk_AnimDismounted', {})
+    currentMount = nil
+    broadcastRiderState('none')
+end
+
+-- THROWN: the global script has put the rider on the ground beside the
+-- mount, away from what hit it (the dismount has already run). The fall is
+-- FLOW's when FLOW offers it (I.Flow.thrown, which plans the landing from
+-- Acrobatics like its own botched moves); without it, the vanilla knockdown.
+local function onThrown(data)
+    data = data or {}
+    local L = core.l10n(L10N_CONTEXT)
+    local name = data.mount and data.mount:isValid() and (types.Creature.record(data.mount) or {}).name or ''
+    ui.showMessage(L(data.downed and 'msg_thrown_downed' or 'msg_thrown', { name = name }))
+    local acro = 0
+    pcall(function() acro = types.NPC.stats.skills.acrobatics(self).modified end)
+    local F = I.Flow
+    if F and type(F.thrown) == 'function' then
+        local ok, took = pcall(F.thrown, { bearing = data.bearing, impact = data.impact or 0.5,
+            highSkill = acro >= 75, source = 'whywalk' })
+        if ok and took then return end
+    end
+    local okA, anim = pcall(require, 'openmw.animation')
+    if not okA then return end
+    pcall(anim.playBlended, self, 'knockdown', { priority = anim.PRIORITY.Scripted,
+        startKey = 'start', stopKey = 'stop', blendMask = anim.BLEND_MASK.All })
 end
 
 local function onMountRefused(data)
+    if riderPhase == 'mounting' then broadcastRiderState('none') end
     local reason = data and data.reason
     if reason == 'seated' then
         ui.showMessage(core.l10n(L10N_CONTEXT)('msg_seated_refused'))
@@ -588,42 +721,83 @@ end
 
 local mountTarget
 
--- MOUNTING TAKES RUN + ACTIVATE (2026-12-04): a plain Activate on a creature
--- is left to whatever else uses it (a companion's inventory, a taming mod's
--- orders); holding Run as you press Activate is the request to ride. "Run" is
--- the key itself, held, whatever "Always run" says. MOUNT_CHORD = "activate"
--- restores mounting on Activate alone. Dismounting is still Activate (or X).
-local chordHinted = false
-local function chordHeld()
-    if ridingSettings:get("MOUNT_CHORD") == "activate" then return true end
-    local ok, run = pcall(input.getBooleanActionValue, 'Run')
-    return ok and run == true
+-- THROWN (2026-12-12). What the global script needs to roll a throw when the
+-- mount is hit: the mode, the chance multiplier, and how well tamed the
+-- creature is. "Well tamed" is Lua Beast Tamer's level for the creature (it
+-- climbs with every level you gain together): the chance falls off in a
+-- straight line to nothing at WELL_TAMED_LEVEL (0: tamed creatures get no
+-- protection). A creature that is not tamed gets the full chance.
+local function throwPayload(target)
+    local mode = ridingSettings:get("THROW_MODE") or "throw_all"
+    local mult = tonumber(ridingSettings:get("THROW_CHANCE")) or 1
+    local factor, tamerLevel = 1, nil
+    local tamed = isTamed(target)
+    if tamed then
+        local ok, info = pcall(function() return I.Tamer.getInfo(target) end)
+        tamerLevel = ok and info and info.level or nil
+        local wl = tonumber(ridingSettings:get("WELL_TAMED_LEVEL")) or 6
+        if wl > 0 and tamerLevel then factor = math.max(0, 1 - tamerLevel / wl) end
+    end
+    return { mode = mode, mult = mult, tamed = tamed, tamedFactor = factor, tamerLevel = tamerLevel }
 end
 
-local function requestMount()
+-- MOUNTING TAKES A CHORD (2026-12-04, Sneak by default since 2026-12-11): a
+-- plain Activate on a creature is left to whatever else uses it (a
+-- companion's inventory, a taming mod's orders); holding Sneak (or Run) as
+-- you press Activate is the request to ride. Sneak suits a controller: L3,
+-- held or toggled on. Run is the key itself, held, whatever "Always run"
+-- says; on a controller it is the stick pushed past half. MOUNT_CHORD =
+-- "activate" restores mounting on Activate alone. Dismounting is Activate
+-- (or X). ACTIVATION_MODE = "hotkeys" takes all of it off Activate: the Ride
+-- hotkey is then the only way on and off.
+local chordHinted = false
+local function chordName() return ridingSettings:get("MOUNT_CHORD") or "sneak_activate" end
+local function hotkeysOnly() return ridingSettings:get("ACTIVATION_MODE") == "hotkeys" end
+local function chordHeld()
+    local c = chordName()
+    if c == "activate" then return true end
+    if c == "run_activate" then
+        local ok, run = pcall(input.getBooleanActionValue, 'Run')
+        return ok and run == true
+    end
+    return sneaking()
+end
+
+-- A hotkey bound to a button that also opens the inventory (a controller's B)
+-- must not do both: for a moment after the Ride hotkey, the inventory that
+-- opens is closed again. shouldSuppressInventory() is in I.WhyWalk for menu
+-- mods (Controller UI) that open their own.
+local suppressInventoryUntil = -1
+local function shouldSuppressInventory() return core.getRealTime() <= suppressInventoryUntil end
+
+local function requestMount(fromHotkey)
     if hudHidden() then return end
+    if not fromHotkey and hotkeysOnly() then return end
     if not mounted and tasBusy() then return end
 
     if mounted then
+        if currentMount then core.sendGlobalEvent('WhyWalk_ClaimActivation', { obj = currentMount }) end
         core.sendGlobalEvent(EV.REQUEST_DISMOUNT, { player = self.object })
         return
     end
 
     local target, mt, free = findMountTarget()
     if not target then
-        if mt == "blacklisted" and chordHeld() then
+        if mt == "blacklisted" and (fromHotkey or chordHeld()) then
             ui.showMessage(core.l10n(L10N_CONTEXT)("msg_blacklisted"))
         end
         return
     end
-    if not chordHeld() then
+    if not fromHotkey and not chordHeld() then
         -- once a session, so the change of key is found, then quietly
         if not chordHinted then
             chordHinted = true
-            ui.showMessage(core.l10n(L10N_CONTEXT)("msg_hold_run"))
+            ui.showMessage(core.l10n(L10N_CONTEXT)("msg_hold_" .. chordName()))
         end
         return
     end
+    -- the press is a mount, not an ordinary activation of the creature
+    core.sendGlobalEvent('WhyWalk_ClaimActivation', { obj = target })
     mountTarget(target, mt, free)
 end
 
@@ -638,17 +812,29 @@ mountTarget = function(target, mt, free)
             return
         end
         local fit, animSet = categoryFit(cat, mt)
+        broadcastRiderState('mounting')
+        -- the global script answers most refusals, but not all (a mount that
+        -- became invalid, a session already open): give up waiting after 4 s
+        local token = {}
+        mountingToken = token
+        async:newUnsavableSimulationTimer(4, function()
+            if mountingToken == token and riderPhase == 'mounting' then broadcastRiderState('none') end
+        end)
         core.sendGlobalEvent(EV.REQUEST_MOUNT, {
             player = self.object, mount = target, mountType = mt, freeRide = free,
             allowInteriors = allowInteriors(), measuredUp = measuredUp,
             measuredForward = measuredForward, category = cat, fit = fit, animSet = animSet,
             whitelisted = white, allowAggressive = freeRide(),
-            tamed = isTamed(target), tamedOnly = tamedOnly(),
+            tamed = isTamed(target), tamedOnly = tamedOnly(), throw = throwPayload(target),
         })
     end)
 end
 
-input.registerTriggerHandler("Activate", async:callback(requestMount))
+input.registerTriggerHandler("Activate", async:callback(function() requestMount(false) end))
+input.registerTriggerHandler(RIDE_TRIGGER, async:callback(function()
+    suppressInventoryUntil = core.getRealTime() + 0.35
+    requestMount(true)
+end))
 
 local function requestJump()
     if not mounted or hudHidden() then return end
@@ -776,6 +962,7 @@ end
 
 local function onLoad(data)
     mounted, freeRiding, mountType = false, false, nil
+    currentMount, riderPhase, mountingToken = nil, 'none', nil
     lastSent = nil
     held.forward, held.back = false, false
     held.left, held.right   = false, false
@@ -836,22 +1023,84 @@ local function onMountTargetRequest(data)
     mountTarget(target, mt, mt == nil)
 end
 
--- I.WhyWalk (player). For mods that share the Activate key: claimsActivate
--- says whether a press NOW, at this object, is WhyWalk's (a dismount while
--- riding, or a mount of a creature WhyWalk would try to ride). Synchronous,
--- so the answer is the same whichever handler runs first.
---   if I.WhyWalk and I.WhyWalk.claimsActivate(obj) then return end
+-- I.WhyWalk (player). Hooks for other mods: ask instead of patching.
+--
+-- Input. Mods that act on the same keys (Lua Beast Tamer: Activate gives the
+-- wait/follow order, Run pets) ask before acting, in their own handler:
+--   if I.WhyWalk and I.WhyWalk.claimsInput and I.WhyWalk.claimsInput(id, obj) then return end
+-- claimsInput(action, obj): is a press of `action` NOW WhyWalk's? `action` is
+-- an input.ACTION value or its name ('Activate', 'Run', 'Sneak', 'Jump').
+--   * riding (or climbing on or off): Activate, Run, Sneak and Jump are all
+--     WhyWalk's (dismount, gallop, fly, jump).
+--   * on foot: Activate is WhyWalk's only with the mount chord held (Run)
+--     at a creature WhyWalk would ride (= claimsActivate, v1); the rest are not.
+-- Synchronous, so the answer is the same whichever handler runs first.
+--
+-- State. isMounted(), getMount(), isMount(obj), getPhase() ('none',
+-- 'mounting', 'mounted', 'dismounting'), getLevitation() (the Levitate
+-- magnitude WhyWalk holds on the rider: subtract it before treating the
+-- player as levitating). The same, pushed: the WhyWalk_RiderState event, to
+-- the player's scripts and to global scripts, on every change of phase.
+local ACTION_NAME = {}
+for name, id in pairs(input.ACTION) do ACTION_NAME[id] = name end
+local RIDING_ACTIONS = { Activate = true, Run = true, Sneak = true, Jump = true }
+
+local function claimsActivate(obj)
+    if hudHidden() then return false end
+    if hotkeysOnly() then return false end
+    if mounted or riderPhase ~= 'none' then return true end
+    if tasBusy() then return false end
+    if not chordHeld() then return false end
+    local target = findMountTarget()
+    return target ~= nil and (obj == nil or target == obj)
+end
+
+-- getRideInfo(obj) (v3, 2026-12-12): what a tooltip can say about riding
+-- this creature, without a press. { rideable, reason, category, mountType,
+-- tamed, ridden, hint } -- reason when not rideable: 'not_creature',
+-- 'blacklisted', 'not_a_mount' (Free ride off), 'not_tamed' (Only tamed),
+-- 'size_off' (its size switched off); hint is the line to show, localised
+-- ("Sneak + Activate: ride", "Ride hotkey: ride", "Activate: dismount").
+local function getRideInfo(obj)
+    local L = core.l10n(L10N_CONTEXT)
+    if not (obj and obj:isValid() and types.Creature.objectIsInstance(obj)) then
+        return { rideable = false, reason = 'not_creature' }
+    end
+    if mounted and currentMount == obj then
+        return { rideable = true, ridden = true, hint = L(hotkeysOnly() and 'hint_dismount_hotkey' or 'hint_dismount') }
+    end
+    local white = isWhitelisted(obj.recordId)
+    local function no(reason) return { rideable = false, reason = reason, hint = L('hint_no_' .. reason) } end
+    if isPlayerBlacklisted(obj.recordId) or (shared.isBlacklisted(obj.recordId) and not white) then return no('blacklisted') end
+    local mt = shared.getMountType(obj.recordId)
+    if not mt and not TUNING.freeRideEnabled then return no('not_a_mount') end
+    local tamed = isTamed(obj)
+    if tamedOnly() and not tamed and not white then return no('not_tamed') end
+    local prof = shared.saddleFromProfile(obj.recordId)
+    local cat = prof and prof.up and shared.categoryFor(prof.up) or nil
+    if cat and not white and not categoryEnabled(cat) then
+        local r = no('size_off'); r.category = cat; return r
+    end
+    local hint = hotkeysOnly() and L('hint_ride_hotkey') or L('hint_ride_' .. chordName())
+    return { rideable = true, category = cat, mountType = mt, tamed = tamed, hint = hint }
+end
+
 local WhyWalkInterface = {
-    version = 1,
+    version = 3,
+    getRideInfo = getRideInfo,
     isMounted = function() return mounted == true end,
-    claimsActivate = function(obj)
+    getMount = function() return mounted and currentMount or nil end,
+    isMount = function(obj) return mounted and obj ~= nil and currentMount ~= nil and obj == currentMount end,
+    getPhase = function() return riderPhase end,
+    getLevitation = function() return levitationAdded and 1 or 0 end,
+    claimsActivate = claimsActivate,
+    claimsInput = function(action, obj)
+        local name = ACTION_NAME[action] or action
+        if name == 'Activate' then return claimsActivate(obj) end
         if hudHidden() then return false end
-        if mounted then return true end
-        if tasBusy() then return false end
-        if not chordHeld() then return false end
-        local target = findMountTarget()
-        return target ~= nil and (obj == nil or target == obj)
+        return (mounted or riderPhase ~= 'none') and RIDING_ACTIONS[name] == true
     end,
+    shouldSuppressInventory = shouldSuppressInventory,
     isTamed = isTamed,
 }
 
@@ -870,6 +1119,13 @@ return {
         [RIVAL_MOUNT_EVENTS[1]] = onRivalMount,
         [RIVAL_MOUNT_EVENTS[2]] = onRivalMount,
         [RIVAL_MOUNT_EVENTS[3]] = onRivalMount,
+        WhyWalk_Thrown = onThrown,
+        UiModeChanged = function(data)
+            if data and data.newMode == 'Interface' and shouldSuppressInventory() then
+                suppressInventoryUntil = -1
+                I.UI.removeMode('Interface')
+            end
+        end,
     },
     engineHandlers = {
         onKeyPress   = onKeyPress,

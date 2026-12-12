@@ -20,6 +20,7 @@
 local self   = require('openmw.self')
 local core   = require('openmw.core')
 local types  = require('openmw.types')
+local I      = require('openmw.interfaces')
 local anim   = require('openmw.animation')
 local shared = require('scripts.WhyWalk.whywalk_shared')
 
@@ -173,7 +174,7 @@ local function onMountStart(data)
     clearControls()
 end
 
-local function onMountStop()
+local function onMountStop(data)
     mounted = false
     yawRate = 0
     throttle, steer, gallop = 0, 0, false
@@ -182,7 +183,7 @@ local function onMountStop()
     climb = 0
 
     clearControls()
-    if SUPPRESS_AI then self:enableAI(true) end
+    if SUPPRESS_AI and not (data and data.keepAIOff) then self:enableAI(true) end
 end
 
 local function onMountControl(data)
@@ -259,6 +260,18 @@ end
 -- ---------------------------------------------------------------------------
 -- SAVE / LOAD
 -- ---------------------------------------------------------------------------
+
+-- THROWN (2026-12-12): a hit on the ridden mount is reported, and the global
+-- script rolls whether it throws the rider. Only successful hits that did
+-- health damage count; the attack itself is left alone.
+if I.Combat and I.Combat.addOnHitHandler then
+    I.Combat.addOnHitHandler(function(attack)
+        if not mounted or not attack or not attack.successful then return end
+        local dmg = attack.damage and attack.damage.health or 0
+        if not dmg or dmg <= 0 then return end
+        core.sendGlobalEvent('WhyWalk_MountHit', { mount = self.object, attacker = attack.attacker, damage = dmg })
+    end)
+end
 
 local function onLoad()
     mounted = false

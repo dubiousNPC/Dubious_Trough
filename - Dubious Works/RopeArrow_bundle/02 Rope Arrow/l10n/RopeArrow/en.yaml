@@ -1,0 +1,241 @@
+page_name: Rope Arrow
+page_description: Rope climbing options. The option groups appear once a game is loaded.
+
+climbing_group_name: Climbing
+climbing_group_description: Changes apply the next time you grab a rope.
+climbSpeed_name: Climbing speed
+climbSpeed_description: >
+  Fastest upward climbing speed, in game units per second. This is a maximum:
+  your Speed attribute, Levitate effects and encumbrance decide how fast you
+  can actually climb. Unencumbered, 160 needs Speed plus Levitate of about 66;
+  the mod adds 10 Levitate while you hold a rope. Default 160.
+descentSpeed_name: Descending speed
+descentSpeed_description: >
+  Fastest downward climbing speed, in game units per second. A maximum, limited
+  like the climbing speed: unencumbered, 200 needs Speed plus Levitate of about
+  83. Default 200.
+grabRadius_name: Grab distance
+grabRadius_description: How close the rope must be for Activate to grab it, in game units. Default 96.
+climbRaceWeight_name: Race weight affects climbing speed
+climbRaceWeight_description: >
+  Set this to match the launcher's Racial Variation in Speed Fix (Settings,
+  Gameplay), which scripts cannot read: On when that box is unticked, as it is
+  by default, and Off when it is ticked. OpenMW then scales movement by race
+  weight, so heavier races move faster. A mismatch either lets climbing run
+  fast for a moment until the mod corrects it, or keeps it a little slower than
+  it could be. Default: off.
+restoreStance_name: Ready weapon or spell after letting go
+restoreStance_description: >
+  Grabbing a rope puts away your weapon or spell, and you cannot ready either
+  while you hold the rope. With On, the one you had out is readied again when
+  you let go. A grab that fails always gives it back; dying never does.
+  Default: off.
+arrowActivation_name: Activating the rope's arrow
+arrowActivation_description: >
+  What Activate does when the arrow holding your rope is under the crosshair
+  and you are not on the rope. Pick up: you pick the arrow up like any other
+  item, and its rope goes with it; to climb, aim at the rope instead. Ask: a
+  window lets you choose between climbing the rope and picking up the arrow.
+  Applies at once. Default: Pick up.
+pick_up: Pick up
+ask: Ask
+off: Off
+on: On
+mantleMode_name: Climbing over ledges
+mantleMode_description: >
+  Climbing up to a ledge that stops you: Prompt stops and shows "Press Up to
+  climb over the ledge." (release Up and press it again); Automatic climbs over
+  at once. A ledge you look at while hanging still nearby: Prompt shows "Press
+  Up to climb onto the ledge."; Automatic takes it after you hang still facing
+  it for a second (look away or move to cancel, or press Up to take it at
+  once). Off: no ledge climbing. If you cannot stand on the surface above, you
+  climb over and stay on the rope; if the rope goes no further, "It's too steep
+  to climb." Default: Prompt.
+prompt: Prompt
+automatic: Automatic
+mantleRopeGap_name: Ledge distance from the rope
+mantleRopeGap_description: >
+  How far from the rope, in game units, the edge of a ledge may be for you to
+  climb onto it. A ledge must also be within your reach ("Ledge reach"). Below
+  48, ledges above an arrow shot into a wall are out of range. Applies the next
+  time you grab a rope. Default 96.
+mantleReach_name: Ledge reach
+mantleReach_description: >
+  How far from your chest, in game units, the edge of a ledge may be for you to
+  climb onto it, measured in a straight line (up and out together). Larger
+  values let you climb onto ledges farther above or away from you, with a
+  longer flight over the edge. Applies the next time you grab a rope. Default
+  96.
+
+rope_group_name: Rope
+rope_group_description: Changes apply to ropes shot afterwards.
+ropeLength_name: Rope length
+ropeLength_description: >
+  Longest rope a Rope Arrow deploys, in game units. A shorter rope is used when
+  walkable ground is closer. Default 1200.
+
+appearance_group_name: Rope appearance
+appearance_group_description: >
+  How the rope is lit. Changes apply at once, to a rope hanging still as well.
+lighting_name: Lighting
+lighting_description: >
+  Scene: the rope is lit like the walls around it, by the ambient light and the
+  sun or the moon, so it darkens at night and in dim interiors. Torches and
+  lamps do not light it, and shade does not darken it. Fixed: a round light
+  that never changes, shaped by the two settings below. Off: unlit. Default:
+  Scene.
+scene: Scene
+shadingStrength_name: Shading strength (Fixed lighting)
+shadingStrength_description: >
+  How much darker the rope's edges are than its middle, in percent: 0 lights
+  it evenly. Used only with Fixed lighting. Default 70.
+highlightWidth_name: Highlight width (Fixed lighting)
+highlightWidth_description: >
+  How wide the bright middle is, in percent: low values give a narrow, sharp
+  highlight, high values a wide, soft one. Used only with Fixed lighting.
+  Default 50.
+
+animation_group_name: Climbing animation
+animation_group_description: >
+  How your character is animated on a rope, as the climbing camera shows it.
+  Changes apply the next time you grab a rope. Every profile needs OpenMW's
+  "Use Additional Animation Sources" (Launcher > Settings > Visuals >
+  Animations); without it there is no climbing animation.
+animationProfile_name: Animation profile
+animationProfile_description: >
+  Hybrid: the rope pose, with the legs walking while you climb; it works with
+  OpenMW's default settings. Full body: the rope pose and the climbing moves
+  throughout; it needs OpenMW's "Player movement ignores animation" (Launcher >
+  Settings > Visuals > Animations). Without that setting the climb stalls, and
+  Rope Arrow switches to Hybrid with a message until you change this choice.
+  Off: no climbing animation. Default: Hybrid.
+hybrid: Hybrid
+full_body: Full body
+ascentAnimation_name: Climbing up animation
+ascentAnimation_description: >
+  Choose between the two rope ascent animations. Both use your climbing speed
+  to set their pace. Applies the next time you grab a rope. Default: Ascent 1.
+ascent_1: Ascent 1
+ascent_2: Ascent 2
+mantleFinishSpeed_name: Mantle finish speed
+mantleFinishSpeed_description: >
+  Full body only. Climbing over a ledge ends with a quick move over the edge
+  and a mantle animation, at this speed in game units per second. A faster
+  climbing speed finishes at its own speed instead. Applies the next time you
+  grab a rope. Default 300.
+
+rays_group_name: Rendering rays (experimental)
+rays_group_description: >
+  Physics rays see only collision shapes. Rendering and physics rays also see
+  visible geometry that has no collision, such as foliage.
+ropeContactRays_name: Rope contacts
+ropeContactRays_description: >
+  Which rays the rope collides with while it falls, settles and is climbed.
+  Changing this rebuilds the current rope, once you are not holding it.
+  Default: physics rays.
+arrowImpactRays_name: Arrow impact
+arrowImpactRays_description: >
+  Which rays choose where a Rope Arrow sticks. Rendering and physics rays make
+  it stick where it visibly hits. Needs the Arrow Stick build included with
+  Rope Arrow. Default: physics rays.
+physics: Physics rays
+rendering: Rendering and physics rays
+
+clearance_group_name: Obstacle checks (experimental)
+clearance_group_description: >
+  How much room the climbing checks require around your body, in game units.
+  Changes apply the next time you grab a rope. The defaults are the sizes the
+  mod has always used, except the repositioning width and the body height,
+  which now come from your collision shape. Smaller values let you climb closer
+  to walls and objects; values smaller than your character can place you partly
+  inside them.
+clearanceHeight_name: Body height
+clearanceHeight_description: >
+  Height of the checked body above your feet, with "Checked body size from"
+  set to Fixed, or when your collision shape cannot be read. The default is
+  taller than a normal character. Default 160.
+clearanceFootAllowance_name: Unchecked height at the feet
+clearanceFootAllowance_description: >
+  The lowest part of the body, above your feet, that the checks ignore, so low
+  ledges and floors near your feet do not stop you. Default 0.
+clearanceClimbWidth_name: Climbing width
+clearanceClimbWidth_description: >
+  Room required from the centre of your body to each side while you climb. The
+  game's own collision still stops you at walls. Default 24.
+clearanceMoveWidthMode_name: Checked body size from
+clearanceMoveWidthMode_description: >
+  The body the checks use: its size for every teleport (grabbing the rope,
+  moving out around an obstacle, moving back in, and climbing off at the top)
+  and its height for every check. The game's collision does not stop a
+  teleport, so this keeps you from landing inside walls. From your collision
+  shape: your body's own shape and height, by the collision shape set in the
+  launcher, plus 2, checked precisely, with no room kept for turning around the
+  rope afterwards. Fixed: the repositioning width and the body height. Either
+  way, thin rays also check the space your body takes at the end of each
+  teleport. When the shape cannot be read, the fixed sizes are used. Default:
+  from your collision shape.
+collision_shape: From your collision shape
+fixed: Fixed
+clearanceMoveWidth_name: Repositioning width
+clearanceMoveWidth_description: >
+  Room required from the centre of your body to each side for every teleport,
+  with "Checked body size from" set to Fixed, or when your collision shape
+  cannot be read. Default 48.
+clearanceRetractMargin_name: Extra width when moving back in
+clearanceRetractMargin_description: >
+  Added to the repositioning width when you move back toward the rope after an
+  obstacle, so you do not land right beside it again. Default 6.
+clearanceLookahead_name: Look-ahead distance
+clearanceLookahead_description: >
+  How far along the rope ahead of you the climbing check looks. Shorter values
+  let you climb closer to an obstacle before stopping; moving out around a
+  ledge may then fail. Default 24.
+clearanceMovePrecision_name: Repositioning check precision
+clearanceMovePrecision_description: >
+  For the fixed repositioning width; the width from your collision shape is
+  always checked precisely. Coarse checks are quick, but their large test
+  spheres can report an obstacle just outside the body, such as the floor
+  below the unchecked height at the feet. Precise checks look closer wherever a
+  coarse check finds something, as the climbing checks do; they cost more
+  collision queries near obstacles. Default: coarse.
+coarse: Coarse
+precise: Precise
+clearanceBodyFloor_name: Minimum size
+clearanceBodyFloor_description: >
+  Whether the sizes above are raised to your character's collision box when
+  they are smaller, as before this menu existed. Default: at least your
+  character's size.
+collision_box: At least your character's size
+settings_only: These values exactly
+
+mantle_tuning_group_name: Climbing over ledges, tuning (experimental)
+mantle_tuning_group_description: >
+  Limits of the search for a ledge to climb over, in game units. Changes apply
+  the next time you grab a rope. When no climb over is offered, openmw.log
+  names the limit that refused the ledge ("Rope Arrow: no mantle here").
+mantleLandingStep_name: Landing step
+mantleLandingStep_description: >
+  How far above the ledge's own surface a landing you can stand on may be,
+  such as stepped roof tiles or a kerb. 4 accepts only the ledge's own
+  surface; above about 40, the next step of a staircase counts as a landing.
+  Default 16.
+mantleSlopeRise_name: Extra height over slopes
+mantleSlopeRise_description: >
+  Climbing over onto a sloped surface you can stand on, you cross higher by
+  what the slope rises across your body, at most this much, so your feet clear
+  the slope. 0 crosses as over a flat top. Default 32.
+mantleLandingRange_name: Landing height range
+mantleLandingRange_description: >
+  How far above or below the ledge's edge the surface beyond it may be and
+  still count as the landing. A steep band at a roof's edge can put the roof
+  60 or more above the edge. Default 64.
+mantleCrossingLimit_name: Highest crossing above the edge
+mantleCrossingLimit_description: >
+  The highest a climb over may pass above the ledge's edge; a higher one is
+  refused. With the other defaults no crossing is higher than 120. Default 120.
+mantleMinFooting_name: Minimum footing on a narrow ledge
+mantleMinFooting_description: >
+  On a ledge too narrow for your whole body, such as a walkway in front of a
+  wall, how much of the ledge must lie under you, front to back, for a climb
+  over to put you down on it. Smaller values accept narrower ledges. 56 allows
+  no ledge narrower than the body. Default 16.

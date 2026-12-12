@@ -37,6 +37,24 @@ local DEBUG = false
 
 local session = nil
 
+-- ACTIVATION (2026-12-11). A press WhyWalk takes is not also an ordinary
+-- activation of the creature (a companion's inventory, a script's dialogue):
+-- the mount itself while ridden, and a creature the player has just claimed
+-- with the mount chord or the Ride hotkey (WhyWalk_ClaimActivation, sent by
+-- the player script at the press; the claim lasts half a second).
+local activationClaims = {}
+if I.Activation then I.Activation.addHandlerForType(types.Creature, function(obj, actor)
+    if session and session.mount == obj and session.player == actor then return false end
+    local t = activationClaims[obj.id]
+    if t then
+        activationClaims[obj.id] = nil
+        if core.getSimulationTime() <= t then return false end
+    end
+end) end
+local function onClaimActivation(data)
+    if data and data.obj then activationClaims[data.obj.id] = core.getSimulationTime() + 0.5 end
+end
+
 local MOUNT_PIN = {}
 
 local function newSession(player, mount, mountType, freeRide)
@@ -156,11 +174,11 @@ local function attachMountScript(mount, freeRide, player, profile, flies)
     }
 end
 
-local function detachMountScript(mount)
+local function detachMountScript(mount, stop)
     pendingStart = nil
     if not mount or not mount:isValid() then return end
     if not mount:hasScript(MOUNT_SCRIPT) then return end
-    mount:sendEvent(EV_MOUNT.STOP, {})
+    mount:sendEvent(EV_MOUNT.STOP, stop or {})
     pendingRemoval[mount.id] = { mount = mount, frames = REMOVE_AFTER_FRAMES }
 end
 
@@ -193,7 +211,9 @@ local function doDismount(reason, landing)
         s.player:teleport(s.player.cell or '', off, { onGround = true })
     end
 
-    detachMountScript(s.mount)
+    -- A mount downed by Best Friends Forever keeps its AI off: BFF switched it
+    -- off for the downed state and switches it on at the revive.
+    detachMountScript(s.mount, { keepAIOff = reason == 'downed' })
 
     if s.player and s.player:isValid() then
         s.player:sendEvent(EV.DISMOUNTED, { reason = reason })
@@ -201,6 +221,91 @@ local function doDismount(reason, landing)
 
     if DEBUG then print("[WhyWalk] dismount: " .. tostring(reason)) end
     session = nil
+end
+
+-- THROWN (2026-12-12). A hit on the mount (whywalk_mount's I.Combat on-hit
+-- handler sends WhyWalk_MountHit) may throw the rider. The chance, per hit:
+--
+--   load  = rider's encumbrance / the mount's capacity, capped at 1.5, /1.5
+--   level = creature level / player level, capped at 2, /2
+--   p = 0.10 + 0.35 load + 0.30 level - 0.15 Acrobatics/100 - 0.10 Luck/100
+--   p = p x THROW_CHANCE x tamed factor, held to 0 .. 0.95
+--
+-- Load and level weigh most: an overloaded mount, or one stronger than you,
+-- throws you most readily; Acrobatics and Luck keep you on. The tamed factor
+-- comes from the player script (Lua Beast Tamer's level for the creature:
+-- 1 untamed, falling to 0, never thrown, at WELL_TAMED_LEVEL). A mount that
+-- goes down (Best Friends Forever's Immortality: BestFriendsForever_followerDown)
+-- always throws. The rider lands beside the mount on the side away from the
+-- attacker, and the player script plays the fall (FLOW's Stumble, or the
+-- vanilla knockdown).
+local THROW_W = { base = 0.10, load = 0.35, level = 0.30, acrobatics = 0.15, luck = 0.10 }
+local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
+
+local function throwChance(s)
+    local T = s.throw
+    if not T or T.mode == 'throw_off' or (T.tamed and T.mode == 'throw_untamed') then return 0, nil end
+    local p, m = s.player, s.mount
+    local function try(f, d) local ok, v = pcall(f); return (ok and type(v) == 'number') and v or d end
+    local enc = try(function() return types.Actor.getEncumbrance(p) end, 0)
+    local cap = try(function() return types.Actor.getCapacity(m) end, 0)
+    if cap <= 0 then cap = try(function() return types.Actor.stats.attributes.strength(m).modified * 5 end, 250) end
+    local plvl = math.max(1, try(function() return types.Actor.stats.level(p).current end, 1))
+    local mlvl = math.max(1, try(function() return types.Actor.stats.level(m).current end, 1))
+    local acro = try(function() return types.NPC.stats.skills.acrobatics(p).modified end, 0)
+    local luck = try(function() return types.Actor.stats.attributes.luck(p).modified end, 0)
+    local parts = {
+        load  = clamp(enc / math.max(1, cap), 0, 1.5) / 1.5,
+        level = clamp(mlvl / plvl, 0, 2) / 2,
+        acrobatics = clamp(acro / 100, 0, 1),
+        luck  = clamp(luck / 100, 0, 1),
+    }
+    local raw = THROW_W.base + THROW_W.load * parts.load + THROW_W.level * parts.level
+        - THROW_W.acrobatics * parts.acrobatics - THROW_W.luck * parts.luck
+    local chance = clamp(raw * (tonumber(T.mult) or 1) * (tonumber(T.tamedFactor) or 1), 0, 0.95)
+    parts.raw, parts.enc, parts.cap, parts.plvl, parts.mlvl = raw, enc, cap, plvl, mlvl
+    return chance, parts
+end
+
+local function throwRider(s, attacker, impact, downed)
+    if not (s and s.player:isValid() and s.mount:isValid()) then return end
+    if s.transition then return end           -- already climbing on or off
+    local yaw   = s.mount.rotation:getYaw()
+    local right = util.vector3(math.cos(yaw), -math.sin(yaw), 0)
+    local side  = 1
+    if attacker and attacker:isValid() then
+        local toA = attacker.position - s.mount.position
+        side = (toA.x * right.x + toA.y * right.y) > 0 and -1 or 1
+    end
+    local away = right * side
+    local landing = s.mount.position + away * (TUNING.dismountClearance * 1.4)
+    local player, mount = s.player, s.mount
+    doDismount(downed and 'downed' or 'thrown', landing)
+    player:sendEvent('WhyWalk_Thrown', {
+        mount = mount, attacker = attacker, impact = impact or 0.5, downed = downed == true,
+        bearing = math.atan2(away.x, away.y),
+    })
+end
+
+local function onMountHit(data)
+    local s = session
+    if not (s and data and data.mount == s.mount) or s.transition then return end
+    local chance, parts = throwChance(s)
+    local roll = math.random()
+    if DEBUG or (s.throw and s.throw.debug) then
+        print(string.format("[WhyWalk] mount hit (%.1f): chance %.2f roll %.2f", tonumber(data.damage) or 0, chance, roll))
+    end
+    s.player:sendEvent('WhyWalk_ThrowRoll', { chance = chance, roll = roll, parts = parts })
+    if roll < chance then
+        local hp = 1
+        pcall(function() hp = types.Actor.stats.dynamic.health(s.mount).base end)
+        throwRider(s, data.attacker, clamp((tonumber(data.damage) or 0) / math.max(1, hp * 0.2), 0.2, 1), false)
+    end
+end
+
+local function onFollowerDown(data)
+    local s = session
+    if s and data and data.follower == s.mount then throwRider(s, nil, 1, true) end
 end
 
 -- Players Take a Seat currently holds (seated, lying or still getting up),
@@ -296,6 +401,7 @@ local function onRequestMount(data)
     session.baseBack = (source == 'measured') and data.measuredUp or nil
 
     session.category, session.animSet, session.flies = data.category, data.animSet, flies
+    session.throw = data.throw
     attachMountScript(mount, freeRide, player, session.profile, flies)
 
     -- Climb on: the player is carried from where they stand to the saddle
@@ -558,6 +664,9 @@ return {
         WhyWalk_SeatBack      = onSeatBack,
         WhyWalk_MountStalled  = onMountStalled,
         [EV.PLAYER_SEATED]    = onPlayerSeated,
+        WhyWalk_ClaimActivation = onClaimActivation,
+        WhyWalk_MountHit = onMountHit,
+        BestFriendsForever_followerDown = onFollowerDown,
     },
     engineHandlers = {
         onUpdate = onUpdate,
