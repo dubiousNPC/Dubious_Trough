@@ -166,8 +166,7 @@ local function otherStationBusy()
     for _, name in ipairs({ 'TakeASeat', 'BackToWork' }) do
         local api = I[name]
         if api and api.isBusy then
-            local ok, busy = pcall(api.isBusy)
-            if ok and busy == true then return true end
+            if api.isBusy() == true then return true end
         end
     end
     return false
@@ -392,12 +391,9 @@ local function showCard(zone)
     local item = cardItem(zone)
     if ST and ST.createLayout and item then
         local lines = splitLines(line)
-        local ok, layout = pcall(function()
-            registerLines(ST)
-            return ST.createLayout(item, { name = name, value = 0, weight = 0, customLine = lines[1] },
-                nil, { source = CARD_SOURCE, fleetLines = lines })
-        end)
-        if ok and layout then inner = layout end
+        registerLines(ST)
+        inner = ST.createLayout(item, { name = name, value = 0, weight = 0, customLine = lines[1] },
+            nil, { source = CARD_SOURCE, fleetLines = lines })
     end
     if not inner then
         inner = {
@@ -488,8 +484,7 @@ local showHud
 local function hudEvents()
     if setting('hudLocked', true) then return nil end
     local function screen()
-        local ok, sz = pcall(ui.screenSize)
-        return ok and sz or util.vector2(1280, 720)
+        return ui.screenSize()
     end
     return {
         mousePress = async:callback(function(e)

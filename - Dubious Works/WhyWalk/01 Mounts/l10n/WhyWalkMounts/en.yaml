@@ -198,7 +198,7 @@ trigger_ride_description: "Mount the creature you are looking at, or get off."
 # 2026-12-12: thrown, ride hints (tooltips: I.WhyWalk.getRideInfo)
 riding_throw_name: "Thrown when the mount is hit"
 riding_throw_description: |-
-  A hit on the creature you ride may throw you off. The chance per hit rises with how loaded the mount is (your encumbrance against its capacity) and with its level against yours; your Acrobatics and Luck lower it. A mount that goes down (Best Friends Forever's Immortality) always throws you. All mounts, untamed only (Lua Beast Tamer), or never.
+  A hit on the creature you ride may throw you off. The chance per hit rises with how much you carry (your encumbrance against your capacity) and with its level against yours; your Acrobatics and Luck lower it. A mount that goes down (Best Friends Forever's Immortality) always throws you. All mounts, untamed only (Lua Beast Tamer), or never.
 throw_all: "All mounts"
 throw_untamed: "Untamed mounts only"
 throw_off: "Never"

@@ -93,6 +93,10 @@ function yamlFolderParser:load()
 
     for filePath in vfs.pathsWithPrefix(self.prefix) do
         if filePath:match("%.ya?ml$") then
+            -- pcall: these files come from any mod that adds lists (the folder is
+            -- open to them), and markup.loadYaml raises on a malformed one. A bad
+            -- file from another mod is a supported state: it is skipped with a
+            -- warning and the others still load. Runs once per session, per file.
             local ok, data = pcall(markup.loadYaml, filePath)
             if not ok then
                 self.failedCount = self.failedCount + 1

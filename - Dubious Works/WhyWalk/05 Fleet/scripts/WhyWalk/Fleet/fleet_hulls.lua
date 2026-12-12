@@ -138,6 +138,9 @@ M.HULLS = {
         bow = '+x', float = 20,
         ends = { bow = 972, stern = -1298, halfBeam = 330 }, draft = 206,
         deckZ = 172,
+        -- no tiller bar is modelled: the helm stands just abaft the post on
+        -- the centre line aft (mesh x -840..-900, up to 95 above the deck),
+        -- over the fin rudder (Plane.002); the deck there is level (178-180)
         zones = {
             mast   = { stand = { x = 60, y = 0, z = 177 }, fixture = { x = 140, y = 0 }, r = 70 },
             -- rests 7 further aft than the old -935 (measured 2026-12-03)
@@ -160,6 +163,9 @@ M.HULLS = {
         ends = { bow = -1064, stern = 885, halfBeam = 220 }, draft = 228,
         deckZ = 153,
         zones = {
+            -- stand points where a body rests (probed 2026-12-03): at the old
+            -- mast spot (0, -30) the body was pushed 10 aft; the mast is
+            -- worked from forward of it now (bow -Y), which is the same spot
             mast   = { stand = { x = 0, y = -50, z = 155 }, fixture = { x = 4, y = 65 }, r = 60 },
             -- the helm on the poop deck, at the stern rail (2026-12-11)
             tiller = { stand = { x = 0, y = 660, z = 322 }, fixture = { x = 0, y = 770 }, r = 70 },

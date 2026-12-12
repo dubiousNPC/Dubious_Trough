@@ -14,6 +14,7 @@
 local self   = require('openmw.self')
 local core   = require('openmw.core')
 local input  = require('openmw.input')
+local anim   = require('openmw.animation')
 local types  = require('openmw.types')
 local async  = require('openmw.async')
 local nearby = require('openmw.nearby')
@@ -23,6 +24,7 @@ local ui     = require('openmw.ui')
 local storage = require('openmw.storage')
 
 local shared = require('scripts.WhyWalk.whywalk_shared')
+local yamlFolderParser = require('scripts.WhyWalk.utils.yamlFolderParser')   -- 00 Core
 
 local TUNING = shared.TUNING
 
@@ -225,8 +227,8 @@ end
 -- and the player's blacklist was silently empty (suite rule, see the DED
 -- review: never type(section:get(k)) == 'table').
 local function idSet(key)
-    local ok, set = pcall(function() return ridingSettings:getCopy(key) end)
-    if not ok or type(set) ~= "table" then return {} end
+    local set = ridingSettings:getCopy(key)
+    if type(set) ~= "table" then return {} end
     return set
 end
 local function blacklistedIds() return idSet("BLACKLIST_IDS") end
@@ -237,15 +239,11 @@ local yamlLists = nil
 local function configLists()
     if yamlLists then return yamlLists end
     yamlLists = { black = {}, white = {} }
-    local ok, parser = pcall(require, 'scripts.WhyWalk.utils.yamlFolderParser')
-    if ok and parser then
-        local cfg = parser.new("scripts/WhyWalk/config/", { logTag = "[WhyWalk]", silent = true })
-        local okLoad = pcall(function() cfg:load() end)
-        if okLoad then
-            yamlLists.black = cfg:getSet("blacklisted_creatures")
-            yamlLists.white = cfg:getSet("whitelisted_creatures")
-        end
-    end
+    -- Core's parser (Mounts needs Core); it skips a file it cannot parse itself
+    local cfg = yamlFolderParser.new("scripts/WhyWalk/config/", { logTag = "[WhyWalk]", silent = true })
+    cfg:load()
+    yamlLists.black = cfg:getSet("blacklisted_creatures")
+    yamlLists.white = cfg:getSet("whitelisted_creatures")
     return yamlLists
 end
 
@@ -288,14 +286,13 @@ end
 -- I.WhyWalk.claimsInput, so that exemption is gone.
 local function sneaking()
     if input.isActionPressed(input.ACTION.Sneak) then return true end
-    local ok, v = pcall(input.getBooleanActionValue, 'Sneak')
-    if ok and v then return true end
+    if input.getBooleanActionValue('Sneak') then return true end
     return self.controls ~= nil and self.controls.sneak == true
 end
 
 local function categoryEnabled(cat)
-    local ok, set = pcall(function() return ridingSettings:getCopy("CATEGORIES") end)
-    if not ok or type(set) ~= "table" then return true end
+    local set = ridingSettings:getCopy("CATEGORIES")
+    if type(set) ~= "table" then return true end
     -- multiCheckbox stores the l10n keys ("size_tiny")
     return set["size_" .. cat] ~= false
 end
@@ -373,7 +370,7 @@ local function animatedLevitation(on)
     local AL = I.AnimatedLevitation
     if not AL then return end
     local f = on and AL.activate or AL.deactivate
-    if type(f) == 'function' then pcall(f) end
+    if type(f) == 'function' then f() end
 end
 
 local function addLevitation()
@@ -541,13 +538,13 @@ local function onMounted(data)
 
     -- Seeded from what is held now: an action handler fires on a CHANGE, so
     -- W held through the climb-on would otherwise not count until re-pressed.
-    local function rng(a) local ok, v = pcall(input.getRangeActionValue, a); return ok and (v or 0) > 0.5 end
+    local function rng(a) return input.getRangeActionValue(a) > 0.5 end
     held.forward, held.back = rng('MoveForward'), rng('MoveBackward')
     held.left, held.right   = rng('MoveLeft'), rng('MoveRight')
     held.up, held.down      = false, false
-    local okRun, run = pcall(input.getBooleanActionValue, 'Run')
+    local run = input.getBooleanActionValue('Run')
     local always = storage.playerSection('SettingsOMWControls'):get('alwaysRun') == true
-    held.gallop = (not mountFlies) and ((okRun and run == true) ~= always)
+    held.gallop = (not mountFlies) and ((run == true) ~= always)
     lastSent = nil
 
     flowYield(true)
@@ -575,9 +572,10 @@ end
 -- re-anchors the wait where you got off (Tamer_WaitHere; I.Tamer.waitHere
 -- says the build has it). A following creature needs nothing.
 local function reanchorTamerWait(m)
-    if not (m and m:isValid() and I.Tamer and I.Tamer.waitHere and isTamed(m)) then return end
-    local ok, info = pcall(function() return I.Tamer.getInfo(m) end)
-    if ok and info and info.waiting then m:sendEvent('Tamer_WaitHere', {}) end
+    local T = I.Tamer
+    if not (m and m:isValid() and T and T.waitHere and type(T.getInfo) == 'function' and isTamed(m)) then return end
+    local info = T.getInfo(m)
+    if info and info.waiting then m:sendEvent('Tamer_WaitHere', {}) end
 end
 
 local function onDismounted(data)
@@ -607,17 +605,14 @@ local function onThrown(data)
     local L = core.l10n(L10N_CONTEXT)
     local name = data.mount and data.mount:isValid() and (types.Creature.record(data.mount) or {}).name or ''
     ui.showMessage(L(data.downed and 'msg_thrown_downed' or 'msg_thrown', { name = name }))
-    local acro = 0
-    pcall(function() acro = types.NPC.stats.skills.acrobatics(self).modified end)
+    local acro = types.NPC.stats.skills.acrobatics(self).modified
     local F = I.Flow
-    if F and type(F.thrown) == 'function' then
-        local ok, took = pcall(F.thrown, { bearing = data.bearing, impact = data.impact or 0.5,
-            highSkill = acro >= 75, source = 'whywalk' })
-        if ok and took then return end
+    if F and type(F.thrown) == 'function' and F.thrown({ bearing = data.bearing,
+        impact = data.impact or 0.5, highSkill = acro >= 75, source = 'whywalk' }) then
+        return
     end
-    local okA, anim = pcall(require, 'openmw.animation')
-    if not okA then return end
-    pcall(anim.playBlended, self, 'knockdown', { priority = anim.PRIORITY.Scripted,
+    if not anim.hasGroup(self, 'knockdown') then return end
+    anim.playBlended(self, 'knockdown', { priority = anim.PRIORITY.Scripted,
         startKey = 'start', stopKey = 'stop', blendMask = anim.BLEND_MASK.All })
 end
 
@@ -707,8 +702,7 @@ end
 local function tasBusy()
     local T = I.TakeASeat
     if not (T and T.isBusy) then return false end
-    local ok, busy = pcall(T.isBusy)
-    return ok and busy == true
+    return T.isBusy() == true
 end
 
 local lastSeatedSent = nil
@@ -732,9 +726,9 @@ local function throwPayload(target)
     local mult = tonumber(ridingSettings:get("THROW_CHANCE")) or 1
     local factor, tamerLevel = 1, nil
     local tamed = isTamed(target)
-    if tamed then
-        local ok, info = pcall(function() return I.Tamer.getInfo(target) end)
-        tamerLevel = ok and info and info.level or nil
+    if tamed and type(I.Tamer.getInfo) == 'function' then
+        local info = I.Tamer.getInfo(target)
+        tamerLevel = info and info.level or nil
         local wl = tonumber(ridingSettings:get("WELL_TAMED_LEVEL")) or 6
         if wl > 0 and tamerLevel then factor = math.max(0, 1 - tamerLevel / wl) end
     end
@@ -757,8 +751,7 @@ local function chordHeld()
     local c = chordName()
     if c == "activate" then return true end
     if c == "run_activate" then
-        local ok, run = pcall(input.getBooleanActionValue, 'Run')
-        return ok and run == true
+        return input.getBooleanActionValue('Run') == true
     end
     return sneaking()
 end
@@ -904,7 +897,7 @@ end))
 -- AlwaysRun likewise: the engine ignores the toggle while overridden.
 input.registerTriggerHandler('AlwaysRun', async:callback(function()
     if not mounted or hudHidden() then return end
-    pcall(function() omwControls:set('alwaysRun', not alwaysRun()) end)
+    omwControls:set('alwaysRun', not alwaysRun())
     refreshGallop()
     sendControl(false)
 end))

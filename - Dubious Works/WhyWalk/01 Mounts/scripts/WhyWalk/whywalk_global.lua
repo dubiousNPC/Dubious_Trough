@@ -226,13 +226,13 @@ end
 -- THROWN (2026-12-12). A hit on the mount (whywalk_mount's I.Combat on-hit
 -- handler sends WhyWalk_MountHit) may throw the rider. The chance, per hit:
 --
---   load  = rider's encumbrance / the mount's capacity, capped at 1.5, /1.5
+--   load  = rider's encumbrance / the rider's own capacity, capped at 1
 --   level = creature level / player level, capped at 2, /2
 --   p = 0.10 + 0.35 load + 0.30 level - 0.15 Acrobatics/100 - 0.10 Luck/100
 --   p = p x THROW_CHANCE x tamed factor, held to 0 .. 0.95
 --
--- Load and level weigh most: an overloaded mount, or one stronger than you,
--- throws you most readily; Acrobatics and Luck keep you on. The tamed factor
+-- Load and level weigh most: a heavily laden rider, or a mount stronger than
+-- you, is thrown most readily; Acrobatics and Luck keep you on. The tamed factor
 -- comes from the player script (Lua Beast Tamer's level for the creature:
 -- 1 untamed, falling to 0, never thrown, at WELL_TAMED_LEVEL). A mount that
 -- goes down (Best Friends Forever's Immortality: BestFriendsForever_followerDown)
@@ -246,16 +246,14 @@ local function throwChance(s)
     local T = s.throw
     if not T or T.mode == 'throw_off' or (T.tamed and T.mode == 'throw_untamed') then return 0, nil end
     local p, m = s.player, s.mount
-    local function try(f, d) local ok, v = pcall(f); return (ok and type(v) == 'number') and v or d end
-    local enc = try(function() return types.Actor.getEncumbrance(p) end, 0)
-    local cap = try(function() return types.Actor.getCapacity(m) end, 0)
-    if cap <= 0 then cap = try(function() return types.Actor.stats.attributes.strength(m).modified * 5 end, 250) end
-    local plvl = math.max(1, try(function() return types.Actor.stats.level(p).current end, 1))
-    local mlvl = math.max(1, try(function() return types.Actor.stats.level(m).current end, 1))
-    local acro = try(function() return types.NPC.stats.skills.acrobatics(p).modified end, 0)
-    local luck = try(function() return types.Actor.stats.attributes.luck(p).modified end, 0)
+    local enc = types.Actor.getEncumbrance(p)
+    local cap = types.Actor.getCapacity(p)
+    local plvl = math.max(1, types.Actor.stats.level(p).current)
+    local mlvl = math.max(1, types.Actor.stats.level(m).current)
+    local acro = types.NPC.stats.skills.acrobatics(p).modified
+    local luck = types.Actor.stats.attributes.luck(p).modified
     local parts = {
-        load  = clamp(enc / math.max(1, cap), 0, 1.5) / 1.5,
+        load  = clamp(enc / math.max(1, cap), 0, 1),
         level = clamp(mlvl / plvl, 0, 2) / 2,
         acrobatics = clamp(acro / 100, 0, 1),
         luck  = clamp(luck / 100, 0, 1),
@@ -290,6 +288,7 @@ end
 local function onMountHit(data)
     local s = session
     if not (s and data and data.mount == s.mount) or s.transition then return end
+    if not (s.mount:isValid() and s.player:isValid()) then return end
     local chance, parts = throwChance(s)
     local roll = math.random()
     if DEBUG or (s.throw and s.throw.debug) then
@@ -297,8 +296,7 @@ local function onMountHit(data)
     end
     s.player:sendEvent('WhyWalk_ThrowRoll', { chance = chance, roll = roll, parts = parts })
     if roll < chance then
-        local hp = 1
-        pcall(function() hp = types.Actor.stats.dynamic.health(s.mount).base end)
+        local hp = types.Actor.stats.dynamic.health(s.mount).base
         throwRider(s, data.attacker, clamp((tonumber(data.damage) or 0) / math.max(1, hp * 0.2), 0.2, 1), false)
     end
 end
@@ -361,11 +359,11 @@ local function onRequestMount(data)
         return
     end
     if data.allowAggressive == false and data.whitelisted ~= true and data.tamed ~= true then
-        local ok, fight = pcall(function() return types.Actor.stats.ai.fight(mount).modified end)
+        local fight = types.Actor.stats.ai.fight(mount).modified
         local base = tonumber(core.getGMST('iFightDistanceBase'))
         local mult = tonumber(core.getGMST('fFightDistanceMultiplier'))
         local dist = (mount.position - player.position):length()
-        if ok and shared.isAggressive(fight, dist, base, mult) then
+        if shared.isAggressive(fight, dist, base, mult) then
             player:sendEvent(EV.MOUNT_REFUSED, { reason = 'aggressive', fight = fight })
             return
         end

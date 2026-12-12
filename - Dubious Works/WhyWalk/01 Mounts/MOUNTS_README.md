@@ -392,8 +392,8 @@ With **Lua Beast Tamer** installed:
 
   `chance = (0.10 + 0.35·load + 0.30·level − 0.15·Acrobatics − 0.10·Luck) ×
   Throw chance × tamed factor`, kept within 0 to 0.95, where
-  - *load* = your encumbrance over the mount's carrying capacity (0 at none,
-    1 at 1.5 × capacity),
+  - *load* = your encumbrance over your own carrying capacity (0 at none, 1
+    at full),
   - *level* = creature level over your level (1 at twice yours),
   - *Acrobatics* and *Luck* are yours, over 100,
   - *tamed factor* = 1 for a wild creature, falling to 0 at the Tamer level
@@ -401,7 +401,7 @@ With **Lua Beast Tamer** installed:
     never throws.
 
   You land beside the mount, on the side away from the attacker. With FLOW
-  (`I.Flow.thrown`, FLOW v3) the fall is FLOW's Stumble, a tumble with high
+  (`I.Flow.thrown`, FLOW interface v5) the fall is FLOW's Stumble, a tumble with high
   Acrobatics; without it the vanilla knockdown plays. Settings: **Thrown when
   the mount is hit** (always / wild creatures only / never), **Throw chance**
   (a multiplier, 0 to 3).

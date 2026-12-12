@@ -228,8 +228,7 @@ local function onActivate()
     -- The press is Take a Seat's while it holds the player (it stands you up).
     local T = I.TakeASeat
     if T and T.isBusy then
-        local ok, busy = pcall(T.isBusy)
-        if ok and busy then return end
+        if T.isBusy() then return end
     end
     if settings:get('CLAIM_SCENERY') == false then return end
     local target = lookedAt()
