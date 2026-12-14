@@ -517,9 +517,13 @@ local function onUpdate(dt)
         return
     end
 
+    -- A mount that drops under you throws you (the downed fall): one that
+    -- dies, and one Best Friends Forever puts down, whose lethal hit lands for
+    -- a frame before BFF's revive health does (BFF's followerDown then finds
+    -- the ride already over). Climbing on or off, a plain dismount.
     local health = types.Actor.stats.dynamic.health(s.mount)
     if health.current <= 0 then
-        doDismount('mount died')
+        if s.transition then doDismount('mount died') else throwRider(s, nil, 1, true) end
         return
     end
 

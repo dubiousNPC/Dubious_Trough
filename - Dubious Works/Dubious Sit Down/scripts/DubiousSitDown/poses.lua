@@ -1,7 +1,6 @@
 ---@omw-context all
 -- The poses Dubious Sit Down offers. The clips (from Take a Seat, bundled in
--- this mod's animations/ folder) cover every skeleton (male, female, beast, and first person, where the
--- clip itself lowers the view). Order here is the order in the drop-down.
+-- this mod's animations/ folder)
 --
 -- kind: 'sit' | 'lie'. enter/exit: one-shot transitions, skipped if this
 -- skeleton lacks them (the beast third-person set has no rasitd1).

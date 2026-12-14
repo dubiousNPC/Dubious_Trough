@@ -405,8 +405,11 @@ With **Lua Beast Tamer** installed:
   Acrobatics; without it the vanilla knockdown plays. Settings: **Thrown when
   the mount is hit** (always / wild creatures only / never), **Throw chance**
   (a multiplier, 0 to 3).
-- **Best Friends Forever.** A mount BFF puts down (its Immortality) always
-  throws you off, and keeps its AI off until BFF revives it.
+- **A mount that drops under you** throws you off (the hard fall, "goes
+  down"): one that dies, and one Best Friends Forever puts down (its
+  Immortality), which keeps its AI off until BFF revives it. BFF protects
+  followers only: a tamed creature told to wait (Lua Beast Tamer) is not one,
+  so ridden from a wait it can die under you.
 - **Waiting.** A tamed creature told to wait and then ridden waits where you
   get off, not back where it was told (Tamer patch 2026-12-12,
   `Tamer_WaitHere`). Measured with a 400 wander: before, it walked back to the

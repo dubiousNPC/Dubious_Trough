@@ -1,14 +1,6 @@
 ---@omw-context player
 -- Dubious Sit Down - OpenMW 0.51 / 0.52. Standalone: ships its own clips.
 --
--- One hotkey (unbound until you bind it): sit or lie in your favourite pose,
--- press again to get up. Alt + hotkey switches to the next pose in the list and
--- makes it the favourite. The favourite is picked from a drop-down on the
--- settings page. The clips are the floor-sit and lie-down clips Take a Seat
--- uses, bundled for all six skeletons; with Take a Seat installed the same
--- files simply override each other. Do not install together with Devilish Sit
--- Down: both would answer a hotkey.
---
 -- Poses are played with animation.playBlended. A queued (playQueued) animation
 -- is a scripted animation: the engine saves it, replays it on load and blocks
 -- movement, which is how the old version left players stuck lying down.
@@ -84,13 +76,19 @@ local function clipLength(group)
     return ONE_SHOT_FALLBACK
 end
 
-local function playOneShot(group, kind)
-    anim.playBlended(self, group, { loops = 0, priority = TRANSITION[kind], blendMask = B.All, autoDisable = true })
+-- hold = true keeps the clip's last frame until something replaces it. The sit-down
+-- clip must hold: if it drops at its end, the engine's standing idle takes the body
+-- until the pose loop starts, so the player stands back up and then snaps into the pose.
+local function playOneShot(group, kind, hold)
+    anim.playBlended(self, group, { loops = 0, priority = TRANSITION[kind], blendMask = B.All, autoDisable = not hold })
     return clipLength(group)
 end
 
 local function playIdle()
     if not active then return end
+    -- the held sit-down clip outranks the idle; drop it in the same frame so the
+    -- engine blends from its last frame straight into the pose
+    if active.enter then anim.cancel(self, active.enter) end
     anim.playBlended(self, active.key, {
         loops = IDLE_LOOPS, forceLoop = true, priority = IDLE[active.kind],
         blendMask = B.All, autoDisable = false,
@@ -152,15 +150,18 @@ local function startPose(key, restoring)
     end
     local ok, why = canPose()
     if not ok then diagnostic('Not posing: ' .. why .. '.'); return end
+    local fromPose = active ~= nil
     if active then stopPose(true, 'takeover') end
     cancelAll()
     if orphanedOldPose() then anim.clearAnimationQueue(self, true) end
-    active = { key = key, kind = pose.kind, exit = pose.exit }
+    active = { key = key, kind = pose.kind, enter = pose.enter, exit = pose.exit }
     token = token + 1
     local my = token
-    if not restoring and get('Transitions', true) and pose.enter and anim.hasGroup(self, pose.enter) then
+    -- From another pose, go straight to the new loop and let the blend rules ease it:
+    -- the sit-down clip starts from standing, so playing it here pulls the body up first.
+    if not restoring and not fromPose and get('Transitions', true) and pose.enter and anim.hasGroup(self, pose.enter) then
         phase = 'enter'
-        local len = playOneShot(pose.enter, pose.kind)
+        local len = playOneShot(pose.enter, pose.kind, true)
         async:newUnsavableSimulationTimer(len, function()
             if token == my and active then playIdle() end
         end)
@@ -180,13 +181,9 @@ end
 -- ---------------------------------------------------------------------------
 -- THE HOTKEY
 -- ---------------------------------------------------------------------------
--- Press: favourite pose, or stand up if posed.
--- Alt + press: next pose in the list, saved as the favourite.
 local function onHotkey()
     if I.UI.getMode() ~= nil or core.isWorldPaused() then return end
-    -- Wait one beat: if the same key also opened a menu or paused the game
-    -- (another mod bound to it), do nothing.
-    pending = { at = core.getRealTime(), next = input.isAltPressed() }
+    pending = { at = core.getRealTime(), next = input.isAltPressed() or input.isControllerButtonPressed(input.CONTROLLER_BUTTON.Back) }
 end
 
 local function runHotkey(cycle)

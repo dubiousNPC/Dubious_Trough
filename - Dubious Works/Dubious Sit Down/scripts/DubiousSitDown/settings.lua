@@ -1,7 +1,6 @@
 ---@omw-context menu
 -- Settings page. One hotkey, registered as an engine trigger and bound through
--- the "inputBinding" renderer, as Light Hotkey does it: no key is bound until
--- the player picks one, and the binding lives with the game's own bindings.
+-- the "inputBinding" renderer
 local I = require('openmw.interfaces')
 local input = require('openmw.input')
 
@@ -14,7 +13,6 @@ I.Settings.registerPage {
 input.registerTrigger {
     key = Poses.TRIGGER,
     l10n = Poses.L10N,
-    -- Empty, as Light Hotkey does: the inputBinding row prints these inline.
     name = '',
     description = '',
 }
