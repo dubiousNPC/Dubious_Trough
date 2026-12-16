@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 local space = require("scripts.beamfx.shared.space")
@@ -8,12 +8,20 @@ local protocol = {}
 protocol.VERSION = constants.PROTOCOL_VERSION
 
 protocol.events = {
-    RENDER_SNAPSHOT = "BeamFX_Internal_RenderSnapshot_v7",
-    RENDER_REMOVE = "BeamFX_Internal_RenderRemove_v7",
-    PROVIDER_RESET = "BeamFX_Internal_ProviderReset_v7",
-    VIEWER_RECONCILE_RESET = "BeamFX_Internal_ViewerReconcileReset_v7",
-    VIEWER_READY = "BeamFX_Internal_ViewerReady_v7",
-    VIEWER_RESYNC = "BeamFX_Internal_ViewerResync_v7",
+    RENDER_SNAPSHOT = "BeamFX_Internal_RenderSnapshot_v8",
+    -- Position-only update for a path beam whose appearance the
+    -- viewer already holds. Carries a flat list of point coordinates.
+    RENDER_GEOMETRY = "BeamFX_Internal_RenderGeometry_v8",
+    -- Several position-only updates for one viewer in a single event.
+    RENDER_GEOMETRY_BATCH = "BeamFX_Internal_RenderGeometryBatch_v8",
+    -- Segments added to the end of a beam the viewer already holds at the
+    -- packet's base revision. Carries only the new segments.
+    RENDER_APPEND = "BeamFX_Internal_RenderAppend_v8",
+    RENDER_REMOVE = "BeamFX_Internal_RenderRemove_v8",
+    PROVIDER_RESET = "BeamFX_Internal_ProviderReset_v8",
+    VIEWER_RECONCILE_RESET = "BeamFX_Internal_ViewerReconcileReset_v8",
+    VIEWER_READY = "BeamFX_Internal_ViewerReady_v8",
+    VIEWER_RESYNC = "BeamFX_Internal_ViewerResync_v8",
 }
 
 local MAX_SAFE_INTEGER = 9007199254740991
@@ -69,6 +77,7 @@ local SEGMENT_KEYS = {
     longitudinal = true,
     surface = true,
     shading = true,
+    serial = true,
     createdAt = true,
     fadeStartAt = true,
     expiresAt = true,
@@ -440,7 +449,7 @@ local function validateLongitudinal(value)
     }
 end
 
--- Returns the copy (nil when absent) and whether the value was acceptable.
+-- Packets must carry canonical values. Never clamp or default them on receipt.
 local function validateSurface(value)
     if value == nil then
         return nil, true
@@ -466,8 +475,6 @@ local function validateSurface(value)
     }, true
 end
 
--- Returns the copy (nil when absent) and whether the value was acceptable.
--- The broker sends all three fields, in range; nothing is defaulted here.
 local function validateShading(value)
     if value == nil then
         return nil, true
@@ -622,6 +629,7 @@ local function validateSegment(value)
     local longitudinal = validateLongitudinal(value.longitudinal)
     local surface, surface_ok = validateSurface(rawget(value, "surface"))
     local shading, shading_ok = validateShading(rawget(value, "shading"))
+    local serial = rawget(value, "serial")
     local created_at = rawget(value, "createdAt")
     local fade_start_at, fade_ok = optionalTimestamp(value.fadeStartAt)
     local expires_at, expires_ok = optionalTimestamp(value.expiresAt)
@@ -674,8 +682,8 @@ local function validateSegment(value)
         or not safeInteger(seed, 0) or seed > 15
         or type(origin_glow) ~= "boolean"
         or longitudinal == nil
-        or not surface_ok
-        or not shading_ok
+        or not surface_ok or not shading_ok
+        or (serial ~= nil and not safeInteger(serial, 1))
         or not finiteNumber(created_at)
         or not fade_ok or not expires_ok
     then
@@ -691,9 +699,6 @@ local function validateSegment(value)
         end
     end
 
-    -- The broker admits a surface or shading only on a solid, constant-radius,
-    -- opaque, non-emissive filament without spatial fades; anything else is a
-    -- mixed or corrupt package, never reinterpreted.
     local filament_body = value.style == "filament"
         and longitudinal.mode == "solid"
         and start_radius > 0 and start_radius == end_radius
@@ -751,9 +756,10 @@ local function validateSegment(value)
         plasmaNoise = plasma_noise,
         seed = seed,
         originGlow = origin_glow,
-        longitudinal = longitudinal,
         surface = surface,
         shading = shading,
+        longitudinal = longitudinal,
+        serial = serial,
         createdAt = created_at,
         fadeStartAt = fade_start_at,
         expiresAt = expires_at,
@@ -854,6 +860,186 @@ function protocol.validateSnapshot(payload)
     }
 end
 
+-- An append packet is a snapshot packet that carries only the segments added
+-- since appendBaseRevision. The viewer keeps the segments it already holds
+-- whose serial is at least retainFromSerial and adds the new ones after them.
+-- Every carried segment needs a serial, in increasing order, none older than
+-- retainFromSerial.
+function protocol.validateAppend(payload)
+    local packet, err = protocol.validateSnapshot(payload)
+    if packet == nil then
+        return nil, err
+    end
+    local base_revision = payload.appendBaseRevision
+    local retain_from = payload.retainFromSerial
+    if not safeInteger(base_revision, 1)
+        or base_revision >= packet.revision
+        or not safeInteger(retain_from, 1)
+    then
+        return nil, "invalid_append"
+    end
+    local previous = retain_from - 1
+    for index, segment in ipairs(packet.segments) do
+        local serial = segment.serial
+        if serial == nil or serial <= previous then
+            return nil, string.format("invalid_append_serial:%d", index)
+        end
+        previous = serial
+    end
+    packet.appendBaseRevision = base_revision
+    packet.retainFromSerial = retain_from
+    return packet
+end
+
+-- Geometry replaces the points of a connected path and nothing else:
+-- segmentCount + 1 points as a flat x, y, z list, one path offset per segment,
+-- and the loop length when the path loops. Appearance, lifecycle and animation
+-- clock stay whatever the viewer already holds for this beam generation.
+-- Copies the validated fields of `source` into `target`.
+local function validateGeometryBody(source, target)
+    local segment_count = rawget(source, "segmentCount")
+    local source_points = rawget(source, "points")
+    local source_offsets = rawget(source, "pathOffsets")
+    local loop_length = rawget(source, "loopLength")
+    if not safeInteger(rawget(source, "revision"), 1)
+        or not safeInteger(segment_count, 1)
+        or segment_count > MAX_PACKET_SEGMENTS
+        or type(source_points) ~= "table"
+        or type(source_offsets) ~= "table"
+        or (loop_length ~= nil
+            and (not finiteNumber(loop_length) or loop_length <= 0))
+    then
+        return nil, "invalid_geometry"
+    end
+
+    local points = {}
+    local point_values = (segment_count + 1) * 3
+    for index = 1, point_values do
+        local value = rawget(source_points, index)
+        if not finiteNumber(value)
+            or math.abs(value) > constants.MAX_ABS_COORDINATE
+        then
+            return nil, "invalid_geometry"
+        end
+        points[index] = value
+    end
+    local offsets = {}
+    for index = 1, segment_count do
+        local value = rawget(source_offsets, index)
+        if not finiteNumber(value) then
+            return nil, "invalid_geometry"
+        end
+        offsets[index] = value
+    end
+    if rawget(source_points, point_values + 1) ~= nil
+        or rawget(source_offsets, segment_count + 1) ~= nil
+    then
+        return nil, "invalid_geometry"
+    end
+
+    target.revision = rawget(source, "revision")
+    target.segmentCount = segment_count
+    target.points = points
+    target.pathOffsets = offsets
+    target.loopLength = loop_length
+    return target
+end
+
+function protocol.validateGeometry(payload)
+    local ok, err = validateEnvelope(payload)
+    if not ok then
+        return nil, err
+    end
+    local identity
+    identity, err = validateIdentity(payload)
+    if identity == nil then
+        return nil, err
+    end
+    if not safeInteger(payload.viewerSyncGeneration, 1)
+        or not boundedString(
+            payload.rendererSession,
+            MAX_RENDERER_SESSION_LENGTH
+        )
+    then
+        return nil, "invalid_geometry"
+    end
+    identity.source = "beamfx"
+    identity.protocolVersion = protocol.VERSION
+    identity.rendererSession = payload.rendererSession
+    identity.viewerSyncGeneration = payload.viewerSyncGeneration
+    return validateGeometryBody(payload, identity)
+end
+
+-- Several geometry updates for one viewer in one event. The provider epoch,
+-- renderer session and sync generation are shared; each update carries its
+-- own beam identity and geometry. The result lists one validated packet per
+-- update, each shaped exactly like a single geometry packet.
+function protocol.validateGeometryBatch(payload)
+    local ok, err = validateEnvelope(payload)
+    if not ok then
+        return nil, err
+    end
+    local update_count = exactArrayLength(
+        payload.updates,
+        tonumber(constants.MAX_BEAMS_GLOBAL) or 1024
+    )
+    if not boundedString(payload.providerEpoch, MAX_EPOCH_LENGTH)
+        or not safeInteger(payload.viewerSyncGeneration, 1)
+        or not boundedString(
+            payload.rendererSession,
+            MAX_RENDERER_SESSION_LENGTH
+        )
+        or update_count == nil
+        or update_count < 1
+    then
+        return nil, "invalid_geometry_batch"
+    end
+
+    local packets = {}
+    for index = 1, update_count do
+        local source = rawget(payload.updates, index)
+        if type(source) ~= "table"
+            or not boundedString(
+                rawget(source, "producerId"),
+                MAX_PRODUCER_ID_LENGTH
+            )
+            or not safeInteger(rawget(source, "producerGeneration"), 1)
+            or not boundedString(
+                rawget(source, "localBeamId"),
+                MAX_BEAM_ID_LENGTH
+            )
+            or not safeInteger(rawget(source, "beamGeneration"), 1)
+        then
+            return nil, string.format("invalid_identity:%d", index)
+        end
+        local packet = {
+            source = "beamfx",
+            protocolVersion = protocol.VERSION,
+            providerEpoch = payload.providerEpoch,
+            rendererSession = payload.rendererSession,
+            viewerSyncGeneration = payload.viewerSyncGeneration,
+            producerId = rawget(source, "producerId"),
+            producerGeneration = rawget(source, "producerGeneration"),
+            localBeamId = rawget(source, "localBeamId"),
+            beamGeneration = rawget(source, "beamGeneration"),
+        }
+        packet.compositeRenderKey = protocol.compositeRenderKey(packet)
+        local body
+        body, err = validateGeometryBody(source, packet)
+        if body == nil then
+            return nil, string.format("%s:%d", err, index)
+        end
+        packets[index] = packet
+    end
+    return {
+        source = "beamfx",
+        protocolVersion = protocol.VERSION,
+        providerEpoch = payload.providerEpoch,
+        rendererSession = payload.rendererSession,
+        viewerSyncGeneration = payload.viewerSyncGeneration,
+        updates = packets,
+    }
+end
 function protocol.validateRemove(payload)
     local ok, err = validateEnvelope(payload)
     if not ok then

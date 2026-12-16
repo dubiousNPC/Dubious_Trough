@@ -1,8 +1,3 @@
-uniform_vec4 bfxUploadOrigin {
-    default = vec4(0, 0, 0, 0);
-    static = false;
-}
-
 uniform_int bfxSegmentCount {
     default = 0;
     min = 0;
@@ -35,24 +30,6 @@ uniform_vec4 bfxSegmentPlasmaNoise {
     static = false;
 }
 
-uniform_vec4 bfxSegmentSurface {
-    size = 48;
-    static = false;
-}
-
-uniform_vec4 bfxSegmentShading {
-    size = 64;
-    static = false;
-}
-
-sampler_2d bfxRopeTexture {
-    source = "textures/beamfx/rope_fiber.dds";
-    min_filter = linear_mipmap_linear;
-    mag_filter = linear;
-    wrap_s = repeat;
-    wrap_t = clamp_to_edge;
-}
-
 uniform_vec4 bfxPaletteOuterCore {
     size = 16;
     static = false;
@@ -73,93 +50,8 @@ uniform_vec4 bfxPaletteLongitudinal {
     static = false;
 }
 
-shared {
-    // Perspective ray normalization is 1-Lipschitz for (x, y, -1).
-    // This bounds both one-pixel neighbor rays, including asymmetric frusta.
-    float wfCoreRaySpread() {
-        return 2.0 / (abs(omw.projectionMatrix[0][0]) * max(1.0, omw.resolution.x))
-            + 2.0 / (abs(omw.projectionMatrix[1][1]) * max(1.0, omw.resolution.y));
-    }
-
-    float wfCoreBoundsRadius(vec4 startWidth, vec4 endMetadata, uint metadata, int styleId) {
-        int paletteIndex = int(metadata & 15u);
-        vec4 longitudinal = bfxPaletteLongitudinal[paletteIndex];
-        float maximumRadius = max(0.0, max(startWidth.w, longitudinal.y));
-        float reach = max(length(startWidth.xyz), length(endMetadata.xyz));
-        float halfPixel = reach / max(1.0, abs(omw.projectionMatrix[1][1]) * omw.resolution.y);
-        float pixelRadius = max(0.0, bfxPaletteBaseShape[paletteIndex].z) * halfPixel;
-        float corridor = max(reach * wfCoreRaySpread(), max(0.35, halfPixel));
-        float radius = max(0.001, max(maximumRadius, pixelRadius));
-        if (styleId == 2) {
-            radius *= 1.45;
-            if ((metadata >> 20u) == 0u) {
-                radius = max(radius, max(12.0, min(startWidth.w * 0.90, 20.0)));
-            }
-        }
-        // Includes filament AA/joins and adjacent derivative helper pixels.
-        // The extra unit also covers sparse particles' 0.9 minimum radius,
-        // whose shell depth can precede the straight broad path's box.
-        return radius + corridor + 1.0;
-    }
-}
-
-vertex main {
-#if OMW_MULTIVIEW
-    layout(num_views = 2) in;
-#endif
-#if OMW_USE_BINDINGS
-    omw_In vec2 omw_Vertex;
-#endif
-    omw_Out vec2 omw_TexCoord;
-    flat omw_Out vec3 bfxCoreBoundsMinimum;
-    flat omw_Out vec3 bfxCoreBoundsMaximum;
-    flat omw_Out int bfxCoreRayKinds;
-
-    void main() {
-        omw_Position = vec4(omw_Vertex.xy, 0.0, 1.0);
-        omw_TexCoord = omw_Position.xy * 0.5 + 0.5;
-        bfxCoreBoundsMinimum = vec3(1.0e30);
-        bfxCoreBoundsMaximum = vec3(-1.0e30);
-        bfxCoreRayKinds = 0;
-        vec3 originDelta = bfxUploadOrigin.xyz - omw.eyePos.xyz;
-        // Identical at all three vertices; flat outputs keep the bounds exact.
-        // Rebuilt from this draw's uniforms, with no CPU cache or new uploads.
-        for (int index = 0; index < 64; ++index) {
-            if (index >= bfxSegmentCount) break;
-            vec4 startWidth = bfxSegmentStartRadius[index];
-            vec4 endMetadata = bfxSegmentEndMetadata[index];
-            startWidth.xyz += originDelta;
-            endMetadata.xyz += originDelta;
-            bool extendedStyle = endMetadata.w < 0.0;
-            uint metadata = uint(max(0.0, extendedStyle ? -endMetadata.w - 1.0 : endMetadata.w));
-            int styleId = int((metadata >> 4u) & 3u) + (extendedStyle ? 4 : 0);
-            if (styleId == 1) continue;
-            float radius = wfCoreBoundsRadius(startWidth, endMetadata, metadata, styleId);
-            bfxCoreBoundsMinimum = min(bfxCoreBoundsMinimum, min(startWidth.xyz, endMetadata.xyz) - vec3(radius));
-            bfxCoreBoundsMaximum = max(bfxCoreBoundsMaximum, max(startWidth.xyz, endMetadata.xyz) + vec3(radius));
-            bfxCoreRayKinds |= styleId == 4 ? 2 : 1;
-        }
-    }
-}
-
 fragment main {
     omw_In vec2 omw_TexCoord;
-    flat omw_In vec3 bfxCoreBoundsMinimum;
-    flat omw_In vec3 bfxCoreBoundsMaximum;
-    flat omw_In int bfxCoreRayKinds;
-
-    bool wfCoreRayInsideBounds(vec3 ray, float sceneDistance, vec3 minimum, vec3 maximum) {
-        vec3 inverseRay = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(ray, vec3(0.0)))
-            / max(abs(ray), vec3(1.0e-20));
-        vec3 first = minimum * inverseRay;
-        vec3 second = maximum * inverseRay;
-        vec3 entry = min(first, second);
-        vec3 leave = max(first, second);
-        // Soft depth ends at scene + tolerance, never scene + softness.
-        // Three is the largest tolerance (the seed-zero plasma glow).
-        return max(0.0, max(entry.x, max(entry.y, entry.z)))
-            <= min(sceneDistance + 3.0, min(leave.x, min(leave.y, leave.z)));
-    }
 
     float wfRaySegmentDistance(
         vec3 rayDirection,
@@ -235,13 +127,6 @@ fragment main {
         return block[index - (index / 4) * 4];
     }
 
-    // Three planes of 16 vectors, four segments each: plane 0 start phase,
-    // 1 repeat span, 2 strength (F16 R2.3).
-    float wfSegmentSurface(int plane, int index) {
-        vec4 block = bfxSegmentSurface[plane * 16 + index / 4];
-        return block[index - (index / 4) * 4];
-    }
-
     float wfDecodeFeatureDistance(uint code) {
         if (code == 0u) {
             return 0.0;
@@ -262,128 +147,6 @@ fragment main {
         float projectionScale = abs(omw.projectionMatrix[1][1]);
         return (2.0 * viewDepth)
             / max(1.0, projectionScale * omw.resolution.y);
-    }
-
-    // Match OpenMW's current render projection (including reverse Z). These
-    // rays are independent of the depth/color behind the filament.
-    vec3 wfFilamentRay(vec2 uv) {
-        #if OMW_REVERSE_Z == 1
-            const float nearClipDepth = 1.0;
-        #else
-            const float nearClipDepth = -1.0;
-        #endif
-        vec4 p = omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, nearClipDepth, 1.0);
-        float inverseW = abs(p.w) > 0.000001 ? 1.0 / p.w : 1.0;
-        return normalize(mat3(omw.invViewMatrix) * (p.xyz * inverseW));
-    }
-
-    bool wfFilamentBounds(vec3 inverseRay, vec3 a, vec3 b, float maximumRadius,
-        float minWidth, float raySpread) {
-        // A conservative box includes the radius, pixel floor and all explicit
-        // neighbor-ray coverage. No upload-time camera projection is cached.
-        float reach = max(length(a), length(b));
-        float halfPixel = reach / max(1.0, abs(omw.projectionMatrix[1][1]) * omw.resolution.y);
-        float margin = max(maximumRadius, minWidth * halfPixel)
-            + max(reach * raySpread, max(0.35, halfPixel)) + 0.0001;
-        vec3 x = (min(a, b) - vec3(margin)) * inverseRay;
-        vec3 y = (max(a, b) + vec3(margin)) * inverseRay;
-        vec3 entry = min(x, y);
-        vec3 leave = max(x, y);
-        return max(0.0, max(entry.x, max(entry.y, entry.z)))
-            <= min(leave.x, min(leave.y, leave.z));
-    }
-
-    float wfFilamentWidth(float footprint, float pixelSize, float bodyRadius, float minWidth) {
-        return minWidth > 0.0 ? max(footprint, pixelSize * 0.5)
-            : min(1.0, max(footprint, min(0.35, max(0.04, bodyRadius * 0.25))));
-    }
-
-    float wfBodyDepthVisibility(float shell, float scene, float softness) {
-        return softness <= 0.0 ? (shell <= scene + 1.0 ? 1.0 : 0.0)
-            : 1.0 - smoothstep(scene - softness, scene + 1.0, shell);
-    }
-
-    bool wfFilamentAtJoint(vec3 joint, vec3 ray, float spread, float radius, float minWidth) {
-        float depth = max(0.0, dot(joint, ray));
-        float pixelSize = wfWorldUnitsPerPixel(ray, depth);
-        float envelope = max(radius, 0.5 * minWidth * pixelSize)
-            + max(length(joint) * spread, max(0.0001, pixelSize * 0.5));
-        return length(joint - ray * depth) <= envelope;
-    }
-
-    float wfFilamentJoinedFootprint(
-        int index, vec3 ray, vec3 rayX, vec3 rayY, float spread, vec3 originDelta,
-        vec3 a, vec3 b, float distance, float radius, float minWidth,
-        float scene, float softness
-    ) {
-        float ignored;
-        float dx = wfRaySegmentDistance(rayX, a, b, ignored);
-        float dy = wfRaySegmentDistance(rayY, a, b, ignored);
-        uint codes = uint(max(0.0, wfSegmentPlasmaNoise(index)));
-        for (int side = 0; side < 2; ++side) {
-            int code = int(side == 0 ? codes & 127u : (codes >> 7u) & 127u);
-            if (code <= 0 || code > bfxSegmentCount || code == index + 1) continue;
-            if (!wfFilamentAtJoint(side == 0 ? a : b, ray, spread, radius, minWidth)) continue;
-            vec3 na = bfxSegmentStartRadius[code - 1].xyz + originDelta;
-            vec3 nb = bfxSegmentEndMetadata[code - 1].xyz + originDelta;
-            float depth;
-            float nd = wfRaySegmentDistance(ray, na, nb, depth);
-            float shell = depth - sqrt(max(0.0, radius * radius - nd * nd));
-            if (depth <= omw.near * 0.25 || wfBodyDepthVisibility(shell, scene, softness) <= 0.0) continue;
-            distance = min(distance, nd);
-            dx = min(dx, wfRaySegmentDistance(rayX, na, nb, ignored));
-            dy = min(dy, wfRaySegmentDistance(rayY, na, nb, ignored));
-        }
-        // Differentiate the joined distance field, not each rounded cap. This
-        // prevents excess smoothing at a subdivision's otherwise invisible cap.
-        return abs(dx - distance) + abs(dy - distance);
-    }
-
-    // Only compatible, solid, constant-radius opaque filaments can carry
-    // these references. Each neighbor retains its own depth and visibility.
-    bool wfFilamentDominated(
-        int index, vec3 ray, vec3 rayX, vec3 rayY, float raySpread,
-        vec3 originDelta, vec3 a, vec3 b, float radius, float minWidth,
-        float softness, float scene, float lifecycle, float ownAlpha
-    ) {
-        uint codes = uint(max(0.0, wfSegmentPlasmaNoise(index)));
-        for (int side = 0; side < 2; ++side) {
-            int code = int(side == 0 ? codes & 127u : (codes >> 7u) & 127u);
-            if (code <= 0 || code > bfxSegmentCount || code == index + 1) continue;
-            vec3 joint = side == 0 ? a : b;
-            // Both incident segments use this same symmetric neighborhood.
-            // Non-adjacent self crossings never share coverage.
-            if (!wfFilamentAtJoint(joint, ray, raySpread, radius, minWidth)) continue;
-            vec3 na = bfxSegmentStartRadius[code - 1].xyz + originDelta;
-            vec3 nb = bfxSegmentEndMetadata[code - 1].xyz + originDelta;
-            float depth;
-            float distance = wfRaySegmentDistance(ray, na, nb, depth);
-            if (depth <= omw.near * 0.25) continue;
-            float pixelSize = wfWorldUnitsPerPixel(ray, depth);
-            float bodyRadius = max(radius, minWidth * pixelSize * 0.5);
-            float footprint = wfFilamentJoinedFootprint(code - 1, ray, rayX, rayY,
-                raySpread, originDelta, na, nb, distance, radius, minWidth, scene, softness);
-            float bodyAA = max(footprint, max(0.0001, pixelSize * 0.5));
-            float filamentAA = wfFilamentWidth(footprint, pixelSize, bodyRadius, minWidth);
-            if (distance >= bodyRadius + max(filamentAA, bodyAA)) continue;
-            float shell = depth - sqrt(max(0.0, radius * radius - distance * distance));
-            float coverage = 1.0 - smoothstep(max(0.0, bodyRadius - bodyAA),
-                bodyRadius + bodyAA, distance);
-            float alpha = coverage * lifecycle * wfBodyDepthVisibility(shell, scene, softness);
-            // Suppress the less covered cap; the winning neighbor is rendered
-            // in its own iteration with its own depth and fog. Do not borrow its
-            // alpha at this segment's (possibly nearer) depth. The epsilon avoids
-            // mutual suppression from inconsequential floating-point roundoff.
-            if (alpha > ownAlpha + 0.00001) return true;
-        }
-        return false;
-    }
-
-    bool wfBaseTieWins(float alpha, vec3 color, float oldAlpha, vec3 oldColor) {
-        if (alpha != oldAlpha) return alpha > oldAlpha;
-        if (color.r != oldColor.r) return color.r < oldColor.r;
-        if (color.g != oldColor.g) return color.g < oldColor.g;
-        return color.b < oldColor.b;
     }
 
     float wfSpatialMask(
@@ -699,8 +462,7 @@ fragment main {
         vec3 rayDirection,
         vec3 segmentStart,
         vec3 segmentEnd,
-        float startRadius,
-        float endRadius,
+        float fieldRadius,
         float spacingHint,
         float seed,
         float flowSpeed,
@@ -709,7 +471,6 @@ fragment main {
         out float particleKey,
         out float particleBrightness
     ) {
-        float fieldRadius = max(0.001, max(startRadius, endRadius));
         vec3 segmentVector = segmentEnd - segmentStart;
         float segmentLength = length(segmentVector);
         if (segmentLength <= 0.0001) {
@@ -804,11 +565,7 @@ fragment main {
                     sin(motionPhase),
                     sin(motionPhase * 0.73 + 1.91)
                 ) * 0.16;
-                float localRadius = mix(startRadius, endRadius, centerAlong / segmentLength);
-                if (localRadius <= 0.0) {
-                    continue;
-                }
-                float lateralLimit = localRadius * (layer == 0 ? 0.58 : 0.92);
+                float lateralLimit = fieldRadius * (layer == 0 ? 0.58 : 0.92);
                 vec3 center = segmentStart
                     + forward * centerAlong
                     + right * lateral.x * lateralLimit
@@ -823,7 +580,7 @@ fragment main {
                         sizeMaximum,
                         wfUnitHash(key + 87.53)
                     )
-                ) * (localRadius / fieldRadius);
+                );
                 float candidateRayDistance = max(0.0, dot(center, rayDirection));
                 float candidateDistance = length(
                     rayDirection * candidateRayDistance - center
@@ -851,221 +608,85 @@ fragment main {
         return bestDistance;
     }
 
-    // The winning filament's palette entry, decoded as the loop decodes it.
-    int wfWinnerPalette(vec4 endMetadata) {
-        bool extendedStyle = endMetadata.w < 0.0;
-        float packedMetadata = extendedStyle
-            ? -endMetadata.w - 1.0
-            : endMetadata.w;
-        uint metadata = uint(max(0.0, packedMetadata));
-        return int(metadata & 15u);
-    }
-
-    vec3 wfWinnerColor(int paletteIndex) {
-        uint baseColorPacked = uint(max(0.0, bfxPaletteBaseShape[paletteIndex].x));
-        return vec3(
-            float(baseColorPacked & 255u),
-            float((baseColorPacked >> 8u) & 255u),
-            float((baseColorPacked >> 16u) & 255u)
-        ) / 255.0;
-    }
-
-    // The rope's width in pixels at a distance along the ray, from the
-    // mapping radius: the measure of section 4's distance fade.
-    float wfPixelWidth(float radius, float minPixelWidth, vec3 ray, float distance) {
-        float pixelSize = max(wfWorldUnitsPerPixel(ray, distance), 1.0e-20);
-        return 2.0 * max(max(radius, 0.5 * minPixelWidth * pixelSize), 1.0e-4) / pixelSize;
-    }
-
-    // F17's round-surface mapping (Rope Arrow #41, the F17 proposal's
-    // section 2), for the winner only. Returns u, v, the image's contrast and
-    // the facing value cos(theta) where the view ray enters the rope's round
-    // surface; the unit normal and the footprint (du/dx, dv/dx, du/dy, dv/dy)
-    // out. v covers the camera-facing half from silhouette to silhouette,
-    // uniform in the angle. The radius and the pixel size come from the
-    // unbounded line, so collinear pieces agree at their joints; coverage
-    // keeps the drawn radius. The chord's shift from the closest approach to
-    // the entry fades in as the eye's distance from the line goes from R to
-    // 2R, so inside the cylinder u is F16's. A point segment, or one viewed
-    // end-on, has no width to map: it faces the eye with no image contrast.
-    // shadingFrame is the light's direction against toEye and across, and
-    // the rope's width in pixels from the mapping radius (section 4).
-    vec4 wfRoundSurface(vec3 ray, vec3 rayX, vec3 rayY, vec3 start, vec3 end,
-        float phase, float span, float radius, float minPixelWidth,
-        out vec3 normal, out vec4 footprint, out vec3 shadingFrame) {
-        normal = -ray;
-        footprint = vec4(0.0);
-        shadingFrame = vec3(0.0);
-        vec3 segmentVector = end - start;
-        float lengthSquared = dot(segmentVector, segmentVector);
-        if (lengthSquared < 1.0e-6) {
-            shadingFrame.z = wfPixelWidth(radius, minPixelWidth, ray, dot(start, ray));
-            return vec4(phase, 0.5, 0.0, 1.0);
+    float wfElectricDistance(
+        vec3 rayDirection,
+        vec3 segmentStart,
+        vec3 segmentEnd,
+        float displacement,
+        float seed,
+        out float rayDistance
+    ) {
+        vec3 segmentVector = segmentEnd - segmentStart;
+        float segmentLengthSquared = dot(segmentVector, segmentVector);
+        if (segmentLengthSquared <= 0.000001 || displacement <= 0.0001) {
+            return wfRaySegmentDistance(
+                rayDirection,
+                segmentStart,
+                segmentEnd,
+                rayDistance
+            );
         }
-        float segmentLength = sqrt(lengthSquared);
-        vec3 tangent = segmentVector / segmentLength;
-        float axial = dot(ray, tangent);
-        // sqrt(1 - axial^2), without that form's cancellation end-on.
-        vec3 tangentCrossRay = cross(tangent, ray);
-        float rootD = length(tangentCrossRay);
-        if (rootD < 0.02) {
-            float projectedT = -dot(start, segmentVector) / lengthSquared;
-            shadingFrame.z = wfPixelWidth(radius, minPixelWidth, ray,
-                dot(start + segmentVector * projectedT, ray));
-            return vec4(phase + projectedT * span, 0.5, 0.0, 1.0);
+
+        vec3 forward = segmentVector * inversesqrt(segmentLengthSquared);
+        vec3 referenceAxis = abs(forward.z) < 0.90
+            ? vec3(0.0, 0.0, 1.0)
+            : vec3(0.0, 1.0, 0.0);
+        vec3 right = normalize(cross(forward, referenceAxis));
+        vec3 up = normalize(cross(right, forward));
+        float animationFrame = floor(omw.simulationTime * 12.0);
+        vec3 previousPoint = segmentStart;
+        float bestDistance = 1.0e20;
+        float bestRayDistance = 0.0;
+
+        for (int leg = 1; leg <= 6; ++leg) {
+            float progress = float(leg) / 6.0;
+            vec3 point = segmentStart + segmentVector * progress;
+            if (leg < 6) {
+                float envelope = sin(3.14159265 * progress);
+                float noiseKey = seed * 17.17
+                    + float(leg) * 23.71
+                    + animationFrame * 11.13;
+                float horizontal = wfSignedHash(noiseKey);
+                float vertical = wfSignedHash(noiseKey + 47.93);
+                point += (
+                    right * horizontal
+                    + up * vertical * 0.65
+                ) * displacement * envelope;
+            }
+
+            float legRayDistance = 0.0;
+            float legDistance = wfRaySegmentDistance(
+                rayDirection,
+                previousPoint,
+                point,
+                legRayDistance
+            );
+            if (legDistance < bestDistance) {
+                bestDistance = legDistance;
+                bestRayDistance = legRayDistance;
+            }
+            previousPoint = point;
         }
-        vec3 across = tangentCrossRay / rootD;
-        vec3 toEye = cross(tangent, across);
-        // The closest approach on the unbounded line, in cross products
-        // (Binet-Cauchy), because L^2 - (ray.V)^2 and its numerator cancel
-        // in float toward end-on views. The offset is the signed separation
-        // of the two lines along across.
-        float lineRate = 1.0 / (lengthSquared * rootD * rootD);
-        float lineT = -dot(cross(start, ray), tangentCrossRay) * segmentLength * lineRate;
-        float startRay = dot(start, ray);
-        float raySegment = axial * segmentLength;
-        float rayClosest = startRay + lineT * raySegment;
-        float pixelSize = max(wfWorldUnitsPerPixel(ray, rayClosest), 1.0e-20);
-        float mappingRadius = max(max(radius, 0.5 * minPixelWidth * pixelSize), 1.0e-4);
-        float sine = clamp(-dot(start, across) / mappingRadius, -1.0, 1.0);
-        float cosine = sqrt(max(1.0 - sine * sine, 0.0));
-        float chordWeight = smoothstep(mappingRadius, 2.0 * mappingRadius,
-            length(start - tangent * dot(start, tangent)));
-        float chordShift = chordWeight * axial * mappingRadius / (rootD * segmentLength);
-        float endOn = 1.0 - smoothstep(0.02, 0.08, rootD);
-        normal = normalize(mix(cosine * toEye + sine * across, -ray, endOn));
-        shadingFrame = vec3(-dot(omw.sunVec.xyz, toEye), -dot(omw.sunVec.xyz, across),
-            2.0 * mappingRadius / pixelSize);
-        // The footprint by the chain rule at this pixel: the line
-        // parameter's and the offset's derivatives with respect to the ray
-        // (the offset along this pixel's across), applied to the neighbour
-        // rays' differences. They equal the neighbours' raw differences to
-        // first order, keep a footprint past a silhouette, and cost far less
-        // than solving each neighbour, whose presence alone slowed the whole
-        // pass (tests/benchmark_surface.py). The singular 1 / sqrt(R^2 - s^2)
-        // is capped at 1 / (epsilon * R); epsilon 0.2 erred least against a
-        // supersampled reference at the silhouettes
-        // (tests/check_shader_shading.py).
-        const float footprintEpsilon = 0.2;
-        float inverseHalfChord = 1.0 / (mappingRadius * max(cosine, footprintEpsilon));
-        vec3 rightRay = rayX - ray;
-        vec3 upRay = rayY - ray;
-        float lineWeight = startRay + 2.0 * lineT * raySegment;
-        vec2 right = vec2(
-            (raySegment * dot(start, rightRay) + lineWeight * dot(segmentVector, rightRay)) * lineRate,
-            rayClosest * dot(rightRay, across));
-        vec2 up = vec2(
-            (raySegment * dot(start, upRay) + lineWeight * dot(segmentVector, upRay)) * lineRate,
-            rayClosest * dot(upRay, across));
-        float uPerOffset = chordShift * sine * inverseHalfChord;
-        footprint = vec4(
-            span * (right.x + uPerOffset * right.y), -right.y * inverseHalfChord / 3.14159265,
-            span * (up.x + uPerOffset * up.y), -up.y * inverseHalfChord / 3.14159265);
-        return vec4(phase + (lineT - chordShift * cosine) * span,
-            0.5 - asin(sine) / 3.14159265, 1.0 - endOn, mix(cosine, 1.0, endOn));
-    }
 
-    // Four planes of 16 vectors, four segments each, as the surface's:
-    // plane 0 a, 1 bGain, 2 p (0 while unshaded), 3 sceneLight (F17
-    // section 3).
-    float wfSegmentShading(int plane, int index) {
-        vec4 block = bfxSegmentShading[plane * 16 + index / 4];
-        return block[index - (index / 4) * 4];
-    }
-
-    // The integral of cos(theta - phi) cos(theta) / 2 from low to high.
-    vec3 wfLitIntegral(vec3 low, vec3 high, float phi) {
-        return 0.25 * ((high - low) * cos(phi)
-            + 0.5 * (sin(2.0 * high - phi) - sin(2.0 * low - phi)));
-    }
-
-    // F17's far scene light (section 4), per channel: the exact average of
-    // min(1, ambient + sun * max(cos(theta - phi), 0)) weighted by
-    // cos(theta) / 2 over the visible half, phi in [0, pi]. The sun lights
-    // |theta - phi| < pi / 2; where the sum would pass 1, on
-    // |theta - phi| < beta with cos(beta) = (1 - ambient) / sun, it is 1.
-    // The proposal's evidence/revision2_checks.py, lambert_average_closed.
-    vec3 wfLambertAverage(vec3 ambient, vec3 sun, float phi) {
-        const float halfPi = 1.57079633;
-        vec3 average = ambient + sun * wfLitIntegral(vec3(phi - halfPi), vec3(halfPi), phi);
-        vec3 headroom = 1.0 - ambient;
-        vec3 beta = acos(clamp(headroom / max(sun, vec3(1.0e-20)), 0.0, 1.0));
-        vec3 low = max(phi - beta, vec3(-halfPi));
-        vec3 high = min(phi + beta, vec3(halfPi));
-        average += step(headroom, sun) * step(low, high)
-            * (headroom * 0.5 * (sin(high) - sin(low)) - sun * wfLitIntegral(low, high, phi));
-        return mix(average, vec3(1.0), step(vec3(1.0), ambient));
-    }
-
-    // F17's light for a shaded winner (section 4): the fixed round profile,
-    // whose orthographic width-average is 1, or OpenMW's ambient plus the sun
-    // or moon's Lambert term, clamped as the walls clamp it, mixed by
-    // sceneLight. As the rope narrows from 8 to 2 pixels the light becomes
-    // its exact width-average, so a far rope shows no bright middle; a rope
-    // seen end-on has no width to average. Point lights, shadows and
-    // specular are not modelled (section 4's stated limits).
-    vec3 wfRopeLight(int index, float exponent, float facing, float endOn, vec3 normal, vec3 frame) {
-        float sceneLight = wfSegmentShading(3, index);
-        vec3 ambient = omw.ambientColor.rgb;
-        vec3 sun = omw.sunColor.rgb;
-        vec3 scene = clamp(ambient + sun * max(dot(normal, -omw.sunVec.xyz), 0.0), 0.0, 1.0);
-        vec3 nearLight = mix(vec3(wfSegmentShading(0, index)
-            + wfSegmentShading(1, index) * pow(facing, exponent)), scene, sceneLight);
-        float fade = 1.0 - smoothstep(2.0, 8.0, frame.z);
-        if (fade <= 0.0) {
-            return nearLight;
-        }
-        // Light along the axis lights every angle alike: the ambient's average.
-        float transverse = length(frame.xy);
-        vec3 farScene = transverse < 1.0e-6 ? min(ambient, vec3(1.0))
-            : wfLambertAverage(ambient, sun * transverse, abs(atan(frame.y, frame.x)));
-        vec3 farLight = mix(vec3(1.0), mix(farScene, scene, endOn), sceneLight);
-        return mix(nearLight, farLight, fade);
+        rayDistance = bestRayDistance;
+        return bestDistance;
     }
 
     void main() {
         vec4 sceneColor = omw_GetLastShader(omw_TexCoord);
         vec3 sceneRelative = omw_GetWorldPosFromUV(omw_TexCoord) - omw.eyePos.xyz;
-        float legacySceneDistance = length(sceneRelative);
-        if (legacySceneDistance <= 0.0001 || bfxSegmentCount <= 0) {
+        float sceneDistance = length(sceneRelative);
+        if (sceneDistance <= 0.0001 || bfxSegmentCount <= 0) {
             omw_FragColor = sceneColor;
             return;
         }
 
-        vec3 legacyRayDirection = sceneRelative / legacySceneDistance;
-        bool filamentRaysReady = false;
-        vec3 filamentRay = vec3(0.0);
-        vec3 filamentRayX = vec3(0.0);
-        vec3 filamentRayY = vec3(0.0);
-        vec3 filamentInverseRay = vec3(0.0);
-        float filamentRaySpread = 0.0;
-        float filamentSceneDistance = 0.0;
-        if ((bfxCoreRayKinds & 2) != 0) {
-            filamentRay = wfFilamentRay(omw_TexCoord);
-            filamentSceneDistance = omw_GetLinearDepth(omw_TexCoord)
-                / max(0.0001, abs((mat3(omw.viewMatrix) * filamentRay).z));
-        }
-        // Legacy styles reconstruct their ray from scene world position;
-        // filament uses the projection ray. Keep both at large coordinates.
-        bool coreLegacyVisible = (bfxCoreRayKinds & 1) != 0
-            && wfCoreRayInsideBounds(legacyRayDirection, legacySceneDistance,
-                bfxCoreBoundsMinimum, bfxCoreBoundsMaximum);
-        bool coreFilamentVisible = (bfxCoreRayKinds & 2) != 0
-            && wfCoreRayInsideBounds(filamentRay, filamentSceneDistance,
-                bfxCoreBoundsMinimum, bfxCoreBoundsMaximum);
-        if (!coreLegacyVisible && !coreFilamentVisible) {
-            omw_FragColor = sceneColor;
-            return;
-        }
-        // Subtract the two large origins before adding the small endpoints.
-        vec3 originDelta = bfxUploadOrigin.xyz - omw.eyePos.xyz;
+        vec3 rayDirection = sceneRelative / sceneDistance;
         vec3 additiveBeamLight = vec3(0.0);
         vec3 joinSafeBeamLight = vec3(0.0);
         float nearestBaseDepth = 1.0e20;
         vec3 nearestBaseColor = vec3(0.0);
         float nearestBaseAlpha = 0.0;
-        int nearestBaseIndex = -1;
-        float nearestBaseFog = 0.0;
 
         for (int index = 0; index < 64; ++index) {
             if (index >= bfxSegmentCount) {
@@ -1074,8 +695,6 @@ fragment main {
 
             vec4 startWidth = bfxSegmentStartRadius[index];
             vec4 endMetadata = bfxSegmentEndMetadata[index];
-            startWidth.xyz += originDelta;
-            endMetadata.xyz += originDelta;
             // Positive values retain Shader ABI 1 exactly. Negative values
             // encode extended style IDs 4..7 as -(legacyPayload + 1).
             bool extendedStyle = endMetadata.w < 0.0;
@@ -1095,35 +714,6 @@ fragment main {
             // bounded lane. Fail closed here if a mixed upload ever reaches
             // the ordinary-style shader.
             if (styleId == 1) {
-                continue;
-            }
-            if (styleId == 4 && !filamentRaysReady) {
-                vec2 pixel = 1.0 / max(omw.resolution, vec2(1.0));
-                filamentRay = wfFilamentRay(omw_TexCoord);
-                filamentRayX = wfFilamentRay(omw_TexCoord + vec2(pixel.x, 0.0));
-                filamentRayY = wfFilamentRay(omw_TexCoord + vec2(0.0, pixel.y));
-                filamentRaySpread = length(filamentRayX - filamentRay)
-                    + length(filamentRayY - filamentRay);
-                filamentInverseRay = mix(vec3(-1.0), vec3(1.0),
-                    greaterThanEqual(filamentRay, vec3(0.0)))
-                    / max(abs(filamentRay), vec3(1.0e-20));
-                filamentSceneDistance = omw_GetLinearDepth(omw_TexCoord)
-                    / max(0.0001, abs((mat3(omw.viewMatrix) * filamentRay).z));
-                filamentRaysReady = true;
-            }
-            vec3 rayDirection = styleId == 4 ? filamentRay : legacyRayDirection;
-            float sceneDistance = styleId == 4 ? filamentSceneDistance : legacySceneDistance;
-            if (styleId != 4) {
-                float coreBoundsRadius = wfCoreBoundsRadius(startWidth, endMetadata, metadata, styleId);
-                if (!wfCoreRayInsideBounds(rayDirection, sceneDistance,
-                    min(startWidth.xyz, endMetadata.xyz) - vec3(coreBoundsRadius),
-                    max(startWidth.xyz, endMetadata.xyz) + vec3(coreBoundsRadius))) {
-                    continue;
-                }
-            }
-            if (styleId == 4 && !wfFilamentBounds(filamentInverseRay, startWidth.xyz,
-                endMetadata.xyz, max(startWidth.w, bfxPaletteLongitudinal[paletteIndex].y),
-                bfxPaletteBaseShape[paletteIndex].z, filamentRaySpread)) {
                 continue;
             }
             float opacity = float((metadata >> 6u) & 255u) / 255.0;
@@ -1208,7 +798,7 @@ fragment main {
 
             float pixelWorldSize = 0.0;
             float pixelFloorRadius = 0.0;
-            if (minPixelWidth > 0.0 || baseOpacity > 0.0 || styleId == 4) {
+            if (minPixelWidth > 0.0 || baseOpacity > 0.0) {
                 pixelWorldSize = wfWorldUnitsPerPixel(
                     rayDirection,
                     rayDistance
@@ -1223,18 +813,28 @@ fragment main {
                 mix(startRadius, endRadius, segmentT)
             );
 
-            if (styleId == 2) {
-                float emitterRadius = max(12.0, min(startWidth.w * 0.90, 20.0));
-                float emitterRayDistance = max(0.0, dot(startWidth.xyz, rayDirection));
-                float emitterDistance = length(
-                    rayDirection * emitterRayDistance - startWidth.xyz
+            if (styleId == 1) {
+                float displacement = max(0.0, coreGeometry.w);
+                // Most pixels stop at the straight broad path; only nearby
+                // fragments pay for the procedural six-leg lightning shape.
+                if (
+                    distanceToBeam
+                        >= maximumRenderRadius + displacement * 1.25
+                ) {
+                    continue;
+                }
+                distanceToBeam = wfElectricDistance(
+                    rayDirection,
+                    startWidth.xyz,
+                    endMetadata.xyz,
+                    displacement,
+                    seed,
+                    rayDistance
                 );
-                // The origin sphere can exceed a thin body's broad radius.
-                // Reject only rays outside both volumes.
+            } else if (styleId == 2) {
                 if (
                     distanceToBeam
                         >= max(0.001, maximumRenderRadius) * 1.45
-                    && (seed >= 0.5 || emitterDistance >= emitterRadius)
                 ) {
                     continue;
                 }
@@ -1259,8 +859,7 @@ fragment main {
                         rayDirection,
                         startWidth.xyz,
                         endMetadata.xyz,
-                        startRadius,
-                        endRadius,
+                        max(0.001, maximumRadius),
                         coreGeometry.w,
                         seed,
                         plasmaFlowSpeed,
@@ -1274,6 +873,11 @@ fragment main {
                 // Seed zero is reserved for one stable glow at the shared
                 // carrier origin; cross arms must not stack duplicate cores.
                 if (seed < 0.5) {
+                    float emitterRadius = max(12.0, min(startWidth.w * 0.90, 20.0));
+                    float emitterRayDistance = max(0.0, dot(startWidth.xyz, rayDirection));
+                    float emitterDistance = length(
+                        rayDirection * emitterRayDistance - startWidth.xyz
+                    );
                     if (
                         emitterDistance / emitterRadius
                             < distanceToBeam / max(0.001, radius)
@@ -1292,13 +896,9 @@ fragment main {
             }
             float bodyRadius = max(radius, pixelFloorRadius);
             if (styleId == 4) {
-                // Distance to a half-ray is Lipschitz in its direction, with
-                // bound |point| * |deltaRay|. Taking the minimum over a segment
-                // preserves the bound; endpoint norms bound every point on it.
-                float footprintBound = max(length(startWidth.xyz), length(endMetadata.xyz))
-                    * filamentRaySpread;
-                float derivativeCorridor = max(footprintBound,
-                    max(0.35, pixelWorldSize * 0.5));
+                // Keep derivative work local while allowing a requested
+                // screen-space floor to remain stable at long view distances.
+                float derivativeCorridor = max(1.0, pixelWorldSize * 1.5);
                 if (distanceToBeam >= bodyRadius + derivativeCorridor) {
                     continue;
                 }
@@ -1307,22 +907,29 @@ fragment main {
             }
 
             float filamentAntialias = 0.0;
-            float filamentFootprint = 0.0;
-            float filamentBodyAA = 0.0;
             if (styleId == 4) {
-                filamentFootprint = wfFilamentJoinedFootprint(index, rayDirection,
-                    filamentRayX, filamentRayY, filamentRaySpread, originDelta,
-                    startWidth.xyz, endMetadata.xyz, distanceToBeam, radius, minPixelWidth,
-                    sceneDistance, depthSoftness);
-                filamentAntialias = wfFilamentWidth(filamentFootprint,
-                    pixelWorldSize, bodyRadius, minPixelWidth);
-                filamentBodyAA = max(filamentFootprint, max(0.0001, pixelWorldSize * 0.5));
+                if (minPixelWidth > 0.0) {
+                    filamentAntialias = max(
+                        fwidth(distanceToBeam),
+                        pixelWorldSize * 0.5
+                    );
+                } else {
+                    // Preserve the ABI 2 thin-filament edge exactly when no
+                    // screen-space floor was requested.
+                    filamentAntialias = min(
+                        1.0,
+                        max(
+                            fwidth(distanceToBeam),
+                            min(0.35, max(0.04, bodyRadius * 0.25))
+                        )
+                    );
+                }
             }
             float renderRadius = radius + filamentAntialias;
             if (styleId == 4) {
                 renderRadius = max(
                     renderRadius,
-                    bodyRadius + max(filamentAntialias, baseOpacity > 0.0 ? filamentBodyAA : 0.0)
+                    bodyRadius + filamentAntialias
                 );
             }
             if (distanceToBeam >= renderRadius) {
@@ -1397,7 +1004,7 @@ fragment main {
                 );
             }
             if (baseOpacity > 0.0 && lifecycle > 0.0) {
-                float bodyAntialias = styleId == 4 ? filamentBodyAA : max(
+                float bodyAntialias = max(
                     fwidth(distanceToBeam),
                     max(0.0001, pixelWorldSize * 0.5)
                 );
@@ -1413,22 +1020,16 @@ fragment main {
                     * bodyCoverage
                     * depthVisibility
                     * widthEnergy;
-                if (styleId == 4 && baseAlpha > 0.0 && wfFilamentDominated(
-                    index, rayDirection, filamentRayX, filamentRayY, filamentRaySpread,
-                    originDelta, startWidth.xyz, endMetadata.xyz, radius, minPixelWidth,
-                    depthSoftness, sceneDistance, lifecycle, baseAlpha)) {
-                    baseAlpha = 0.0;
-                }
-                vec3 foggedBaseColor = mix(baseColor, omw.fogColor.rgb, fogAmount);
                 if (
                     baseAlpha > 0.0
-                    && (shellDepth < nearestBaseDepth || (shellDepth == nearestBaseDepth
-                        && wfBaseTieWins(baseAlpha, foggedBaseColor, nearestBaseAlpha, nearestBaseColor)))
+                    && shellDepth < nearestBaseDepth
                 ) {
                     nearestBaseDepth = shellDepth;
-                    nearestBaseColor = foggedBaseColor;
-                    nearestBaseIndex = index;
-                    nearestBaseFog = fogAmount;
+                    nearestBaseColor = mix(
+                        baseColor,
+                        omw.fogColor.rgb,
+                        fogAmount
+                    );
                     nearestBaseAlpha = clamp(baseAlpha, 0.0, 1.0);
                 }
             }
@@ -1441,7 +1042,12 @@ fragment main {
                     vec3(0.013, 0.017, 0.019)
                 )
             );
-            if (styleId == 2) {
+            if (styleId == 1) {
+                flicker = 0.82 + 0.18 * sin(
+                    omw.simulationTime * 37.0
+                    + seed * 2.11
+                );
+            } else if (styleId == 2) {
                 flicker = plasmaEmitterCore
                     ? 0.95 + 0.05 * sin(omw.simulationTime * 4.0 + seed * 0.53)
                     : (densePlasma ? 1.0 : plasmaBrightness);
@@ -1464,8 +1070,9 @@ fragment main {
                 // look like dotted strings.
                 joinSafeBeamLight = max(joinSafeBeamLight, segmentLight);
             } else if (plasmaEmitterCore) {
-                // The origin sphere contributes a soft additive pulse using
-                // outerColor, without adding the body's narrow solid core.
+                // The NIF supplies the solid center. This larger shader sphere
+                // contributes only a soft pulse around it, avoiding depth
+                // competition with the carrier as the viewpoint changes.
                 additiveBeamLight +=
                     outerCore.rgb * halo * opacity * intensity * 0.78;
             } else if (densePlasma) {
@@ -1500,47 +1107,6 @@ fragment main {
             }
         }
 
-        // Only the opaque winner maps its surface and lights it, once,
-        // outside the divergent segment loop. Only filaments carry a surface
-        // or shading, so their rays exist. The light does not wait on the
-        // image: an untextured or zero-strength segment is lit too. With
-        // neither, ABI 8's color stays exactly.
-        if (nearestBaseIndex >= 0 && filamentRaysReady) {
-            float surfaceStrength = wfSegmentSurface(2, nearestBaseIndex);
-            float shadingExponent = wfSegmentShading(2, nearestBaseIndex);
-            if (surfaceStrength > 0.0 || shadingExponent > 0.0) {
-                vec4 winnerStartWidth = bfxSegmentStartRadius[nearestBaseIndex];
-                vec4 winnerEndMetadata = bfxSegmentEndMetadata[nearestBaseIndex];
-                winnerStartWidth.xyz += originDelta;
-                winnerEndMetadata.xyz += originDelta;
-                int winnerPalette = wfWinnerPalette(winnerEndMetadata);
-                vec3 winnerUnfogged = wfWinnerColor(winnerPalette);
-                vec3 surfaceNormal = vec3(0.0);
-                vec4 surfaceFootprint = vec4(0.0);
-                vec3 shadingFrame = vec3(0.0);
-                vec4 surfaceMapping = wfRoundSurface(filamentRay, filamentRayX, filamentRayY,
-                    winnerStartWidth.xyz, winnerEndMetadata.xyz,
-                    wfSegmentSurface(0, nearestBaseIndex), wfSegmentSurface(1, nearestBaseIndex),
-                    max(0.0, winnerStartWidth.w), max(0.0, bfxPaletteBaseShape[winnerPalette].z),
-                    surfaceNormal, surfaceFootprint, shadingFrame);
-                float modulation = 1.0;
-                if (surfaceStrength > 0.0) {
-                    // Explicit gradients: implicit derivatives are undefined in
-                    // this non-uniform control flow (GLSL 3.30, section 8.7).
-                    float sampledRed = textureGrad(bfxRopeTexture, surfaceMapping.xy,
-                        surfaceFootprint.xy, surfaceFootprint.zw).r;
-                    float effectiveStrength = surfaceStrength * surfaceMapping.z;
-                    modulation = mix(1.0, 2.0 * sampledRed * (255.0 / 256.0), effectiveStrength);
-                }
-                vec3 winnerLight = vec3(1.0);
-                if (shadingExponent > 0.0) {
-                    winnerLight = wfRopeLight(nearestBaseIndex, shadingExponent, surfaceMapping.w,
-                        1.0 - surfaceMapping.z, surfaceNormal, shadingFrame);
-                }
-                nearestBaseColor = mix(winnerUnfogged * modulation * winnerLight, omw.fogColor.rgb,
-                    nearestBaseFog);
-            }
-        }
         vec3 composedScene = mix(
             sceneColor.rgb,
             nearestBaseColor,
@@ -1559,5 +1125,5 @@ technique {
     dynamic = true;
     description = "BeamFX compact full-resolution beam renderer";
     author = "BeamFX";
-    version = "10";
+    version = "6";
 }

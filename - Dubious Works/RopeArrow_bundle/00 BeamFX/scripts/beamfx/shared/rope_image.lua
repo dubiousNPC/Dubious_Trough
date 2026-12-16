@@ -1,11 +1,7 @@
 ---@omw-context none
 
--- F16's rope image check. OpenMW binds its warning image when a texture file
--- fails to load, which would draw the rope untextured and bright instead of
--- failing; a lane that samples the image checks its header and size first.
--- The layout is the one tools/dds.py writes: the legacy DDS header,
--- uncompressed A8R8G8B8, a complete mip chain, 128 header bytes then every
--- level in turn.
+-- Check the legacy DDS header and complete A8R8G8B8 mip chain before sampling
+-- so a missing or malformed image cannot turn ropes into a warning texture.
 local constants = require("scripts.beamfx.shared.constants")
 
 local rope_image = {}

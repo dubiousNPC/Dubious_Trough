@@ -1,13 +1,11 @@
----@omw-context none
+---@omw-context global | player | local | none
 
 -- A deterministic, engine-independent position-Verlet chain.  The module
 -- deliberately accepts and returns plain { x, y, z } tables so consumers can
 -- keep gameplay state and OpenMW object access outside BeamFX.
 
-local traceback = require("scripts.beamfx.shared.log").traceback
-local routes = require("scripts.beamfx.shared.rope_routes")
 local verlet = {
-    VERSION = "1.11.0",
+    VERSION = "1.2.0",
     MAX_SEGMENTS = 256,
 }
 verlet.version = verlet.VERSION
@@ -25,24 +23,6 @@ function verlet.capabilities()
         perStepCollisionBudget = true,
         collisionContactCache = true,
         maxCollisionContactCacheSteps = 8,
-        collisionContactManifolds = true,
-        maxCollisionContactPlanes = 2,
-        collisionConstraintReconciliation = true,
-        minCollisionConstraintReconciliationIterations = 4,
-        maxCollisionConstraintReconciliationIterations = 16,
-        collisionAwareDistanceConstraints = true,
-        predictiveCollisionAwareDistanceConstraints = true,
-        finiteCollisionAwareDistanceCorrections = true,
-        slidingRouteGuides = true,
-        barycentricLinkContacts = true,
-        contactedLinkPriority = true,
-        collisionContactTangentialDamping = true,
-        maxCollisionContactTangentialDampingRate = 100,
-        collisionContactLinkDamping = true,
-        maxCollisionContactLinkDampingRate = 100,
-        linkCollisionProjection = true,
-        perStepLinkCollisionBudget = true,
-        mutableRestLengths = true,
         interpolation = true,
         segmentExport = true,
     }
@@ -66,16 +46,6 @@ local MAX_CONSTRAINT_ITERATIONS = 64
 local MAX_COLLISION_PASSES = 16
 local MAX_COLLISION_TESTS = 4096
 local MAX_COLLISION_CONTACT_CACHE_STEPS = 8
-local MAX_COLLISION_CONTACT_PLANES = 2
-local MAX_COLLISION_CONTACT_TANGENTIAL_DAMPING_RATE = 100
-local MAX_COLLISION_CONTACT_LINK_DAMPING_RATE = 100
-local COLLISION_CONTACT_NORMAL_MERGE_DOT = 0.95
-local COLLISION_CONTACT_NORMAL_OPPOSED_DOT = -0.98
-local COLLISION_CONTACT_ACTIVE_SLOP = 1e-6
-local MIN_COLLISION_DIRECTIONAL_RESPONSE = 1e-6
-local MIN_COLLISION_RECONCILIATION_ITERATIONS = 4
-local MAX_COLLISION_RECONCILIATION_ITERATIONS = 16
-local COLLISION_RECONCILIATION_LINKS_PER_ITERATION = 4
 local MAX_SAFE_UPDATE_TIME = 1000000
 local EPSILON = 1e-12
 
@@ -97,17 +67,12 @@ local CONSTRUCTOR_KEYS = {
 
 local UPDATE_KEYS = {
     projectCollision = true,
-    projectLinkCollision = true,
-    projectLinkContact = true,
     collisionPasses = true,
     maxCollisionTests = true,
     maxCollisionTestsPerStep = true,
     collisionRadius = true,
     collisionResponse = true,
     collisionContactCacheSteps = true,
-    collisionContactTangentialDampingRate = true,
-    collisionContactLinkDampingRate = true,
-    maxLinkCollisionTestsPerStep = true,
 }
 
 local UNPIN_KEYS = {
@@ -148,6 +113,8 @@ local SEGMENT_DEFAULT_KEYS = {
     seed = true,
     originGlow = true,
     longitudinal = true,
+    surface = true,
+    shading = true,
     duration = true,
     fadeDuration = true,
     preset = true,
@@ -214,14 +181,6 @@ end
 
 local function dot(left, right)
     return left.x * right.x + left.y * right.y + left.z * right.z
-end
-
-local function cross(left, right)
-    return {
-        x = left.y * right.z - left.z * right.y,
-        y = left.z * right.x - left.x * right.z,
-        z = left.x * right.y - left.y * right.x,
-    }
 end
 
 local function lengthSquared(value)
@@ -456,27 +415,6 @@ local function validatePointArray(value, expected)
     return result
 end
 
-local function validateRestLengthArray(value, expected)
-    local count = denseArrayLength(value, verlet.MAX_SEGMENTS)
-    if count == nil or count ~= expected then
-        return nil
-    end
-    local result = {}
-    local total = 0
-    for index = 1, count do
-        local rest_length = value[index]
-        if not boundedNumber(rest_length) or rest_length <= EPSILON then
-            return nil
-        end
-        total = total + rest_length
-        if not boundedNumber(total) then
-            return nil
-        end
-        result[index] = rest_length
-    end
-    return result, total
-end
-
 local function velocityArray(uniform, values, count)
     if uniform ~= nil and values ~= nil then
         return nil
@@ -579,16 +517,12 @@ end
 
 local function copyCollisionContacts(contacts)
     local result = {}
-    for index, manifold in next, contacts do
-        local copy = { planes = {} }
-        for plane_index, plane in ipairs(manifold.planes) do
-            copy.planes[plane_index] = {
-                point = copyVector(plane.point),
-                normal = copyVector(plane.normal),
-                remainingSteps = plane.remainingSteps,
-            }
-        end
-        result[index] = copy
+    for index, contact in next, contacts do
+        result[index] = {
+            point = copyVector(contact.point),
+            normal = copyVector(contact.normal),
+            remainingSteps = contact.remainingSteps,
+        }
     end
     return result
 end
@@ -597,10 +531,7 @@ local function checkpoint(chain)
     local result = {
         accumulator = chain._accumulator,
         collisionCursor = chain._collisionCursor,
-        linkCollisionCursor = chain._linkCollisionCursor,
-        linkCollisionPriorityCursor = chain._linkCollisionPriorityCursor,
         collisionContacts = copyCollisionContacts(chain._collisionContacts),
-        routes = routes.copy(chain._routes),
         sweepForward = chain._sweepForward,
         particles = {},
         lastDirections = copyPointArray(chain._lastDirections),
@@ -614,10 +545,7 @@ end
 local function restoreCheckpoint(chain, value)
     chain._accumulator = value.accumulator
     chain._collisionCursor = value.collisionCursor
-    chain._linkCollisionCursor = value.linkCollisionCursor
-    chain._linkCollisionPriorityCursor = value.linkCollisionPriorityCursor
     chain._collisionContacts = value.collisionContacts
-    chain._routes = value.routes
     chain._sweepForward = value.sweepForward
     chain._particles = value.particles
     chain._lastDirections = value.lastDirections
@@ -654,48 +582,17 @@ local function allStateFinite(chain)
             return false
         end
     end
-    for index, manifold in next, chain._collisionContacts do
+    for index, contact in next, chain._collisionContacts do
         if not validIndex(chain, index)
-            or type(manifold) ~= "table"
-            or type(manifold.planes) ~= "table"
-            or #manifold.planes < 1
-            or #manifold.planes > MAX_COLLISION_CONTACT_PLANES
+            or not vectorIsFinite(contact.point)
+            or not vectorIsFinite(contact.normal)
+            or not boundedInteger(
+                contact.remainingSteps,
+                1,
+                MAX_COLLISION_CONTACT_CACHE_STEPS
+            )
         then
             return false
-        end
-        for _, plane in ipairs(manifold.planes) do
-            if type(plane) ~= "table"
-                or not vectorIsFinite(plane.point)
-                or not vectorIsFinite(plane.normal)
-                or not boundedInteger(
-                    plane.remainingSteps,
-                    1,
-                    MAX_COLLISION_CONTACT_CACHE_STEPS
-                )
-            then
-                return false
-            end
-        end
-    end
-    return true
-end
-
-local function routeStateFinite(chain)
-    local previous_index = 1
-    for _, guide in ipairs(chain._routes.guides) do
-        if not boundedInteger(guide.linkIndex, previous_index, #chain._restLengths)
-            or not vectorIsFinite(guide.position) or not vectorIsFinite(guide.crossingNormal)
-            or (guide.materialCoordinate ~= nil and not finiteNumber(guide.materialCoordinate))
-            or (guide.lambda ~= nil and not finiteNumber(guide.lambda)) then return false end
-        previous_index = guide.linkIndex
-    end
-    for index, contacts in pairs(chain._routes.contacts) do
-        if not boundedInteger(index, 1, #chain._restLengths) or #contacts>2 then return false end
-        for _, contact in ipairs(contacts) do
-            if not vectorIsFinite(contact.point) or not vectorIsFinite(contact.normal)
-                or not vectorIsFinite(contact.fixed) or not finiteNumber(contact.a)
-                or not finiteNumber(contact.b) or contact.a<0 or contact.b<0
-                or contact.a+contact.b>1+EPSILON then return false end
         end
     end
     return true
@@ -705,7 +602,10 @@ local function measureConstraintError(chain, observe)
     local maximum = 0
     for index = 1, #chain._restLengths do
         local error = math.abs(
-            routes.length(chain, index) - chain._restLengths[index]
+            distance(
+                chain._particles[index].position,
+                chain._particles[index + 1].position
+            ) - chain._restLengths[index]
         )
         maximum = math.max(maximum, error)
     end
@@ -758,500 +658,37 @@ local function restorePins(chain, anchors)
     end
 end
 
--- Project a proposed unit endpoint motion into the one- or two-plane contact
--- cone. The returned dot response is the endpoint's effective directional mass
--- for the distance solve; blocked normal work can therefore move its free
--- neighbor instead of being reintroduced for the cache to remove.
-local function collisionConstrainedDirectionXYZ(chain, particle, index, dx, dy,
-                                                dz, maximum_displacement)
-    local manifold = chain._collisionContacts[index]
-    if manifold == nil then
-        return dx, dy, dz, 1, false, false, 0
-    end
-
-    -- Scalar form, no temporary tables: a manifold holds at most
-    -- MAX_COLLISION_CONTACT_PLANES (2) planes. The operations, their order,
-    -- the candidate order (zero, each feasible projection, then the crease
-    -- axis) and the strict-less tie rule are those of the table form, so the
-    -- result is bit-identical. Returns the direction as three numbers, then
-    -- response, restricted, predictive, prediction distance.
-    local position = particle.position
-    local px, py, pz = position.x, position.y, position.z
-    local count = 0
-    local n1x, n1y, n1z, n2x, n2y, n2z
-    local restricted = false
-    local predictive = false
-    local maximum_prediction_distance = 0
-    for _, plane in ipairs(manifold.planes) do
-        local normal, point = plane.normal, plane.point
-        local nx, ny, nz = normal.x, normal.y, normal.z
-        local signed_distance = (px - point.x) * nx + (py - point.y) * ny
-            + (pz - point.z) * nz
-        local normal_motion = dx * nx + dy * ny + dz * nz
-        if signed_distance
-            <= maximum_displacement + COLLISION_CONTACT_ACTIVE_SLOP
-        then
-            count = count + 1
-            if count == 1 then
-                n1x, n1y, n1z = nx, ny, nz
-            else
-                n2x, n2y, n2z = nx, ny, nz
-            end
-            if normal_motion < 0
-                and signed_distance <= COLLISION_CONTACT_ACTIVE_SLOP
-            then
-                restricted = true
-            elseif normal_motion < 0
-                and signed_distance
-                    + normal_motion * maximum_displacement < -EPSILON
-            then
-                restricted = true
-                predictive = true
-                maximum_prediction_distance = math.max(
-                    maximum_prediction_distance,
-                    math.max(0, signed_distance)
-                )
-            end
-        end
-    end
-    if not restricted then
-        return dx, dy, dz, 1, false, false, 0
-    end
-
-    -- Candidate 1: the zero vector.
-    local bx, by, bz = 0, 0, 0
-    local ex, ey, ez = dx - 0, dy - 0, dz - 0
-    local best_error = ex * ex + ey * ey + ez * ez
-    -- Each later candidate (cx, cy, cz) replaces the best only if strictly
-    -- closer to the direction. Written out at each site: a local closure here
-    -- would be created per call, which LuaJIT 2.1 cannot compile (FNEW).
-    -- Candidates 2..: each normal's projection, if feasible against the other.
-    do
-        local along = dx * n1x + dy * n1y + dz * n1z
-        local qx, qy, qz = dx - n1x * along, dy - n1y * along, dz - n1z * along
-        if count < 2 or not (qx * n2x + qy * n2y + qz * n2z < -EPSILON) then
-            local fx, fy, fz = dx - qx, dy - qy, dz - qz
-            local error = fx * fx + fy * fy + fz * fz
-            if error < best_error then
-                bx, by, bz, best_error = qx, qy, qz, error
-            end
-        end
-    end
-    if count == 2 then
-        local along = dx * n2x + dy * n2y + dz * n2z
-        local qx, qy, qz = dx - n2x * along, dy - n2y * along, dz - n2z * along
-        if not (qx * n1x + qy * n1y + qz * n1z < -EPSILON) then
-            local fx, fy, fz = dx - qx, dy - qy, dz - qz
-            local error = fx * fx + fy * fy + fz * fz
-            if error < best_error then
-                bx, by, bz, best_error = qx, qy, qz, error
-            end
-        end
-        -- Last: the crease axis, normalized(cross(n1, n2)), scaled by the
-        -- direction's component along it.
-        local cx = n1y * n2z - n1z * n2y
-        local cy = n1z * n2x - n1x * n2z
-        local cz = n1x * n2y - n1y * n2x
-        local magnitude = math.sqrt(cx * cx + cy * cy + cz * cz)
-        if finiteNumber(magnitude) and magnitude > EPSILON then
-            local inverse = 1 / magnitude
-            local ax, ay, az = cx * inverse, cy * inverse, cz * inverse
-            local along_axis = dx * ax + dy * ay + dz * az
-            local cx2, cy2, cz2 = ax * along_axis, ay * along_axis, az * along_axis
-            local fx, fy, fz = dx - cx2, dy - cy2, dz - cz2
-            local error = fx * fx + fy * fy + fz * fz
-            if error < best_error then
-                bx, by, bz, best_error = cx2, cy2, cz2, error
-            end
-        end
-    end
-
-    local response = math.max(0, math.min(1, dx * bx + dy * by + dz * bz))
-    if response < MIN_COLLISION_DIRECTIONAL_RESPONSE then
-        return 0, 0, 0, 0, true, predictive, maximum_prediction_distance
-    end
-    return bx, by, bz, response, true, predictive, maximum_prediction_distance
-end
-
--- The table form, for rope_routes (routes.solve's `constrain`): the input
--- table itself when nothing restricts it, otherwise a new table.
-local function collisionConstrainedDirection(chain, particle, index, direction,
-                                             maximum_displacement)
-    local x, y, z, response, restricted, predictive, prediction_distance =
-        collisionConstrainedDirectionXYZ(chain, particle, index, direction.x,
-            direction.y, direction.z, maximum_displacement)
-    if not restricted then
-        return direction, 1, false, false, 0
-    end
-    return { x = x, y = y, z = z }, response, true, predictive,
-        prediction_distance
-end
-
--- Once contact removes part of an endpoint direction, distance is nonlinear
--- along the remaining motion. Dividing the error by its initial directional
--- derivative is only a Newton estimate: near a surface normal it can grow
--- without bound, overshoot, and lift the node off its support on the next
--- iteration. Solve the finite line/sphere intersection instead. If shortening
--- is infeasible along this direction, stop at the closest approach and leave
--- the residual for the other constraints rather than reversing the error.
-local function collisionConstrainedScaleXYZ(ddx, ddy, ddz, magnitude,
-                                            rest_length, rx, ry, rz)
-    local relative_length = math.sqrt(rx * rx + ry * ry + rz * rz)
-    if relative_length <= EPSILON then
-        return 0
-    end
-    local inverse = 1 / relative_length
-    local along = ddx * (rx * inverse) + ddy * (ry * inverse)
-        + ddz * (rz * inverse)
-    local squared_error = (magnitude - rest_length) * (magnitude + rest_length)
-    local discriminant = along * along - squared_error
-    local travel
-    if squared_error > 0 then
-        if discriminant <= 0 then
-            travel = math.max(0, -along)
-        else
-            -- Rationalized nearer root avoids cancellation for small errors.
-            local denominator = -along + math.sqrt(discriminant)
-            travel = denominator > EPSILON and squared_error / denominator or 0
-        end
-    else
-        local denominator = along + math.sqrt(math.max(0, discriminant))
-        travel = denominator > EPSILON and -squared_error / denominator or 0
-    end
-    return math.max(0, travel) / relative_length
-end
-
--- The common link: no guide on it and no cached contact at a movable end.
--- collisionConstrainedDirection would return each base direction unchanged
--- with response 1, the restriction loop would settle on its first pass, and no
--- counter would change; so this is solveConstraint with those steps folded
--- away. Every floating-point operation is the one solveConstraint performs, in
--- the same order, so the result is bit-identical; only the temporary tables
--- are gone (about seven per call). Each moved end still receives a new
--- position table, because integration keeps the old one as `previous`.
-local function solveFreeConstraint(chain, index, left, right, left_weight,
-                                   right_weight)
-    local lp, rp = left.position, right.position
-    local dx, dy, dz = rp.x - lp.x, rp.y - lp.y, rp.z - lp.z
-    local magnitude = math.sqrt(dx * dx + dy * dy + dz * dz)
-    local ux, uy, uz
-    if magnitude > EPSILON and finiteNumber(magnitude) then
-        local inverse = 1 / magnitude
-        ux, uy, uz = dx * inverse, dy * inverse, dz * inverse
-        chain._lastDirections[index] = { x = ux, y = uy, z = uz }
-    else
-        local direction = chain._lastDirections[index]
-            or chain._restDirections[index]
-        ux, uy, uz = direction.x, direction.y, direction.z
-        magnitude = 0
-    end
-    local error = magnitude - chain._restLengths[index]
-    if math.abs(error) <= EPSILON then
-        return
-    end
-    local error_sign = error < 0 and -1 or 1
-    local unconstrained_weight = left_weight + right_weight
-    if unconstrained_weight <= 0 then
-        return
-    end
-    -- The restriction loop's single pass: weight = left_weight * response +
-    -- right_weight * response, each response 1 for a movable end, and the
-    -- scale it recomputes from that weight.
-    local weight = left_weight * (left_weight > 0 and 1 or 0)
-        + right_weight * (right_weight > 0 and 1 or 0)
-    if weight <= 0 then
-        return
-    end
-    local correction_scale = math.abs(error) / weight
-    if left_weight > 0 then
-        local amount = correction_scale * left_weight
-        local sx, sy, sz = ux * error_sign, uy * error_sign, uz * error_sign
-        left.position = {
-            x = lp.x + sx * amount,
-            y = lp.y + sy * amount,
-            z = lp.z + sz * amount,
-        }
-    end
-    if right_weight > 0 then
-        local amount = correction_scale * right_weight
-        local opposite = -error_sign
-        local sx, sy, sz = ux * opposite, uy * opposite, uz * opposite
-        right.position = {
-            x = rp.x + sx * amount,
-            y = rp.y + sy * amount,
-            z = rp.z + sz * amount,
-        }
-    end
-end
-
-local function solveConstraint(chain, index, counters)
-    if routes.solve(chain, index, collisionConstrainedDirection, counters) then
-        return
-    end
+local function solveConstraint(chain, index)
     local left = chain._particles[index]
     local right = chain._particles[index + 1]
-    do
-        local left_weight = left.pinned and 0 or left.inverseMass
-        local right_weight = right.pinned and 0 or right.inverseMass
-        local contacts = chain._collisionContacts
-        if (left_weight <= 0 or contacts[index] == nil)
-            and (right_weight <= 0 or contacts[index + 1] == nil)
-        then
-            return solveFreeConstraint(chain, index, left, right,
-                left_weight, right_weight)
-        end
-    end
-    -- A link with a cached contact at a movable end: the full solve, on
-    -- numbers. Same operations, same order as the table form it replaces.
-    local lp, rp = left.position, right.position
-    local ddx, ddy, ddz = rp.x - lp.x, rp.y - lp.y, rp.z - lp.z
-    local magnitude = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
-    local ux, uy, uz
+    local delta = subtract(right.position, left.position)
+    local magnitude = length(delta)
+    local direction
     if magnitude > EPSILON and finiteNumber(magnitude) then
-        local inverse = 1 / magnitude
-        ux, uy, uz = ddx * inverse, ddy * inverse, ddz * inverse
-        chain._lastDirections[index] = { x = ux, y = uy, z = uz }
+        direction = scale(delta, 1 / magnitude)
+        chain._lastDirections[index] = copyVector(direction)
     else
-        local direction = chain._lastDirections[index]
+        direction = chain._lastDirections[index]
             or chain._restDirections[index]
-        ux, uy, uz = direction.x, direction.y, direction.z
         magnitude = 0
     end
-
-    local error = magnitude - chain._restLengths[index]
-    if math.abs(error) <= EPSILON then
-        return
-    end
-    local error_sign = error < 0 and -1 or 1
-    local lbx, lby, lbz = ux * error_sign, uy * error_sign, uz * error_sign
-    local opposite = -error_sign
-    local rbx, rby, rbz = ux * opposite, uy * opposite, uz * opposite
-    local ldx, ldy, ldz = lbx, lby, lbz
-    local rdx, rdy, rdz = rbx, rby, rbz
 
     local left_weight = left.pinned and 0 or left.inverseMass
     local right_weight = right.pinned and 0 or right.inverseMass
-    local unconstrained_weight = left_weight + right_weight
-    if unconstrained_weight <= 0 then
-        return
-    end
-    local left_response = left_weight > 0 and 1 or 0
-    local right_response = right_weight > 0 and 1 or 0
-    local left_restricted = false
-    local right_restricted = false
-    local left_predictive = false
-    local right_predictive = false
-    local maximum_prediction_distance = 0
-    local correction_scale = math.abs(error) / unconstrained_weight
-    local weight = unconstrained_weight
-
-    -- Restrict against the correction's swept endpoint displacement, not only
-    -- the endpoint's current position. One restriction can transfer more work
-    -- to the other endpoint, so a second bounded pass catches that larger
-    -- displacement without introducing an unbounded constraint iteration.
-    for _ = 1, 2 do
-        local previous_weight = weight
-        if left_weight > 0 then
-            local predictive
-            local prediction_distance
-            ldx, ldy, ldz, left_response, left_restricted, predictive,
-                prediction_distance = collisionConstrainedDirectionXYZ(
-                    chain, left, index, lbx, lby, lbz,
-                    correction_scale * left_weight)
-            left_predictive = left_predictive or predictive
-            maximum_prediction_distance = math.max(
-                maximum_prediction_distance,
-                prediction_distance
-            )
-        end
-        if right_weight > 0 then
-            local predictive
-            local prediction_distance
-            rdx, rdy, rdz, right_response, right_restricted, predictive,
-                prediction_distance = collisionConstrainedDirectionXYZ(
-                    chain, right, index + 1, rbx, rby, rbz,
-                    correction_scale * right_weight)
-            right_predictive = right_predictive or predictive
-            maximum_prediction_distance = math.max(
-                maximum_prediction_distance,
-                prediction_distance
-            )
-        end
-        weight = left_weight * left_response
-            + right_weight * right_response
-        if weight <= 0 then
-            break
-        end
-        local next_scale = math.abs(error) / weight
-        if math.abs(next_scale - correction_scale) <= EPSILON
-            or math.abs(weight - previous_weight) <= EPSILON
-        then
-            correction_scale = next_scale
-            break
-        end
-        correction_scale = next_scale
-    end
+    local weight = left_weight + right_weight
     if weight <= 0 then
-        if counters ~= nil and (left_restricted or right_restricted) then
-            counters.contactConstraintApplications =
-                counters.contactConstraintApplications + 1
-            if left_predictive or right_predictive then
-                counters.predictiveContactConstraintApplications =
-                    counters.predictiveContactConstraintApplications + 1
-                counters.maxPredictiveContactDistance = math.max(
-                    counters.maxPredictiveContactDistance,
-                    math.min(
-                        MAX_ABS_COORDINATE,
-                        maximum_prediction_distance
-                    )
-                )
-            end
-        end
         return
     end
-    if left_restricted or right_restricted then
-        correction_scale = collisionConstrainedScaleXYZ(
-            ddx, ddy, ddz,
-            magnitude,
-            chain._restLengths[index],
-            rdx * right_weight - ldx * left_weight,
-            rdy * right_weight - ldy * left_weight,
-            rdz * right_weight - ldz * left_weight
-        )
-    end
+    local correction = scale(
+        direction,
+        (magnitude - chain._restLengths[index]) / weight
+    )
     if left_weight > 0 then
-        local amount = correction_scale * left_weight
-        left.position = {
-            x = lp.x + ldx * amount,
-            y = lp.y + ldy * amount,
-            z = lp.z + ldz * amount,
-        }
+        left.position = add(left.position, scale(correction, left_weight))
     end
     if right_weight > 0 then
-        local amount = correction_scale * right_weight
-        right.position = {
-            x = rp.x + rdx * amount,
-            y = rp.y + rdy * amount,
-            z = rp.z + rdz * amount,
-        }
+        right.position = subtract(right.position, scale(correction, right_weight))
     end
-    if counters ~= nil and (left_restricted or right_restricted) then
-        counters.contactConstraintApplications =
-            counters.contactConstraintApplications + 1
-        local restriction = 0
-        if left_restricted then
-            restriction = math.max(
-                restriction,
-                correction_scale * left_weight
-                    * math.sqrt(math.max(0, 1 - left_response))
-            )
-        end
-        if right_restricted then
-            restriction = math.max(
-                restriction,
-                correction_scale * right_weight
-                    * math.sqrt(math.max(0, 1 - right_response))
-            )
-        end
-        counters.maxContactConstraintRestriction = math.max(
-            counters.maxContactConstraintRestriction,
-            math.min(MAX_ABS_COORDINATE, restriction)
-        )
-        if left_predictive or right_predictive then
-            counters.predictiveContactConstraintApplications =
-                counters.predictiveContactConstraintApplications + 1
-            counters.maxPredictiveContactDistance = math.max(
-                counters.maxPredictiveContactDistance,
-                math.min(
-                    MAX_ABS_COORDINATE,
-                    maximum_prediction_distance
-                )
-            )
-        end
-    end
-end
-
-local function rememberCollisionContact(chain, index, point, normal,
-                                        remaining_steps)
-    local manifold = chain._collisionContacts[index]
-    if manifold == nil then
-        manifold = { planes = {} }
-        chain._collisionContacts[index] = manifold
-    end
-
-    local merge_index
-    local opposed_index
-    local closest_index
-    local largest_dot = -math.huge
-    for plane_index, plane in ipairs(manifold.planes) do
-        local normal_dot = dot(plane.normal, normal)
-        if normal_dot >= COLLISION_CONTACT_NORMAL_MERGE_DOT then
-            merge_index = plane_index
-            break
-        end
-        if normal_dot <= COLLISION_CONTACT_NORMAL_OPPOSED_DOT then
-            opposed_index = plane_index
-        end
-        if normal_dot > largest_dot then
-            largest_dot = normal_dot
-            closest_index = plane_index
-        end
-    end
-
-    local plane = {
-        point = copyVector(point),
-        normal = copyVector(normal),
-        -- Contacts are aged after all contact consumers in the fixed step.
-        -- The extra internal count preserves the documented/external lifetime
-        -- while letting distance restriction and damping see the same planes.
-        remainingSteps = remaining_steps + 1,
-    }
-    if merge_index ~= nil then
-        manifold.planes[merge_index] = plane
-    elseif opposed_index ~= nil then
-        -- Nearly opposing half-spaces can form an impossible sliver when they
-        -- come from a triangle-normal flip. Prefer the newly verified plane.
-        manifold.planes[opposed_index] = plane
-    elseif #manifold.planes < MAX_COLLISION_CONTACT_PLANES then
-        manifold.planes[#manifold.planes + 1] = plane
-    else
-        manifold.planes[opposed_index or closest_index or 1] = plane
-    end
-end
-
-local function projectCachedCollisionPlane(particle, contact, counters)
-    local signed_distance = dot(
-        subtract(particle.position, contact.point),
-        contact.normal
-    )
-    if signed_distance >= -EPSILON then
-        return
-    end
-    local projection = scale(contact.normal, -signed_distance)
-    local corrected = add(particle.position, projection)
-    local translated_previous = add(particle.previous, projection)
-    local displacement = subtract(corrected, translated_previous)
-    local normal_component = dot(displacement, contact.normal)
-    if normal_component < 0 then
-        displacement = subtract(
-            displacement,
-            scale(contact.normal, normal_component)
-        )
-    end
-    local next_previous = subtract(corrected, displacement)
-    if not vectorIsFinite(corrected)
-        or not vectorIsFinite(translated_previous)
-        or not vectorIsFinite(next_previous)
-    then
-        error("non_finite_state")
-    end
-    particle.position = corrected
-    particle.previous = next_previous
-    counters.cachedProjections = counters.cachedProjections + 1
-    counters.maxCachedProjection = math.max(
-        counters.maxCachedProjection,
-        math.min(MAX_ABS_COORDINATE, length(projection))
-    )
 end
 
 local function projectCachedCollisionContacts(chain, counters)
@@ -1259,66 +696,53 @@ local function projectCachedCollisionContacts(chain, counters)
         return
     end
     for index, particle in ipairs(chain._particles) do
-        local manifold = chain._collisionContacts[index]
-        if manifold ~= nil then
+        local contact = chain._collisionContacts[index]
+        if contact ~= nil then
             if particle.pinned or particle.inverseMass <= 0 then
                 chain._collisionContacts[index] = nil
             else
-                for _, contact in ipairs(manifold.planes) do
-                    projectCachedCollisionPlane(particle, contact, counters)
-                end
-            end
-        end
-    end
-end
-
-local function dampCollisionContactTangents(chain, rate, counters)
-    if rate <= 0 or next(chain._collisionContacts) == nil then
-        return
-    end
-    local retention = math.exp(-rate * chain._fixedStep)
-    for index, particle in ipairs(chain._particles) do
-        local manifold = chain._collisionContacts[index]
-        if manifold ~= nil
-            and not particle.pinned
-            and particle.inverseMass > 0
-        then
-            local displacement = subtract(
-                particle.position,
-                particle.previous
-            )
-            local tangential
-            if #manifold.planes == 1 then
-                local normal = manifold.planes[1].normal
-                tangential = subtract(
-                    displacement,
-                    scale(normal, dot(displacement, normal))
+                local signed_distance = dot(
+                    subtract(particle.position, contact.point),
+                    contact.normal
                 )
-            else
-                -- At an edge, damp only motion along the common tangent. Motion
-                -- in either normal direction remains free to separate.
-                local axis = normalized(cross(
-                    manifold.planes[1].normal,
-                    manifold.planes[2].normal
-                ))
-                if axis ~= nil then
-                    tangential = scale(axis, dot(displacement, axis))
-                end
-            end
-            if tangential ~= nil then
-                local adjustment = scale(tangential, 1 - retention)
-                local adjustment_length = length(adjustment)
-                if adjustment_length > EPSILON then
-                    local previous = add(particle.previous, adjustment)
-                    if not vectorIsFinite(previous) then
+                if signed_distance < -EPSILON then
+                    local projection = scale(
+                        contact.normal,
+                        -signed_distance
+                    )
+                    local corrected = add(particle.position, projection)
+                    local translated_previous = add(
+                        particle.previous,
+                        projection
+                    )
+                    local displacement = subtract(
+                        corrected,
+                        translated_previous
+                    )
+                    local normal_component = dot(
+                        displacement,
+                        contact.normal
+                    )
+                    if normal_component < 0 then
+                        displacement = subtract(
+                            displacement,
+                            scale(contact.normal, normal_component)
+                        )
+                    end
+                    local next_previous = subtract(corrected, displacement)
+                    if not vectorIsFinite(corrected)
+                        or not vectorIsFinite(translated_previous)
+                        or not vectorIsFinite(next_previous)
+                    then
                         error("non_finite_state")
                     end
-                    particle.previous = previous
-                    counters.contactDampingApplications =
-                        counters.contactDampingApplications + 1
-                    counters.maxContactDamping = math.max(
-                        counters.maxContactDamping,
-                        math.min(MAX_ABS_COORDINATE, adjustment_length)
+                    particle.position = corrected
+                    particle.previous = next_previous
+                    counters.cachedProjections =
+                        counters.cachedProjections + 1
+                    counters.maxCachedProjection = math.max(
+                        counters.maxCachedProjection,
+                        math.min(MAX_ABS_COORDINATE, length(projection))
                     )
                 end
             end
@@ -1326,84 +750,22 @@ local function dampCollisionContactTangents(chain, rate, counters)
     end
 end
 
--- A retained contact acts as the local support for each adjacent free link.
--- Reduce only the free endpoint's implicit displacement relative to that
--- support. This is a contact-local dashpot: free/free and contact/contact links
--- are untouched, and positions are not changed. Bullet's soft-body link
--- velocity solve removes relative link motion; this narrower adaptation keeps
--- that work at the observed contact-to-free seam and treats the supported
--- endpoint as the reference rather than damping the entire rope.
-local function dampCollisionContactLinks(chain, rate, counters)
-    if rate <= 0 or next(chain._collisionContacts) == nil then
-        return
-    end
-    local retention = math.exp(-rate * chain._fixedStep)
-    for index = 1, #chain._restLengths do
-        local left_contact = chain._collisionContacts[index] ~= nil
-        local right_contact = chain._collisionContacts[index + 1] ~= nil
-        if left_contact ~= right_contact then
-            local contact_particle = left_contact
-                and chain._particles[index]
-                or chain._particles[index + 1]
-            local free_particle = left_contact
-                and chain._particles[index + 1]
-                or chain._particles[index]
-            if not free_particle.pinned and free_particle.inverseMass > 0 then
-                local contact_displacement = subtract(
-                    contact_particle.position,
-                    contact_particle.previous
-                )
-                local free_displacement = subtract(
-                    free_particle.position,
-                    free_particle.previous
-                )
-                local relative_displacement = subtract(
-                    free_displacement,
-                    contact_displacement
-                )
-                local adjustment = scale(
-                    relative_displacement,
-                    1 - retention
-                )
-                local adjustment_length = length(adjustment)
-                if adjustment_length > EPSILON then
-                    local previous = add(free_particle.previous, adjustment)
-                    if not vectorIsFinite(previous) then
-                        error("non_finite_state")
-                    end
-                    free_particle.previous = previous
-                    counters.contactLinkDampingApplications =
-                        counters.contactLinkDampingApplications + 1
-                    counters.maxContactLinkDamping = math.max(
-                        counters.maxContactLinkDamping,
-                        math.min(MAX_ABS_COORDINATE, adjustment_length)
-                    )
-                end
-            end
-        end
-    end
-end
-
-local function solveConstraints(chain, anchors, collision, counters,
-                                iteration_count, advance_sweep)
+local function solveConstraints(chain, anchors, collision, counters)
     local link_count = #chain._restLengths
-    iteration_count = iteration_count or chain._constraintIterations
-    for iteration = 1, iteration_count do
+    for iteration = 1, chain._constraintIterations do
         local forward = iteration % 2 == 1
             and chain._sweepForward
             or not chain._sweepForward
         if forward then
             for index = 1, link_count do
-                solveConstraint(chain, index, counters)
+                solveConstraint(chain, index)
             end
         else
             for index = link_count, 1, -1 do
-                solveConstraint(chain, index, counters)
+                solveConstraint(chain, index)
             end
         end
         restorePins(chain, anchors)
-        routes.reconcileSides(chain)
-        routes.projectContacts(chain, counters)
         if collision.contactCacheSteps > 0 then
             -- World queries remain in the final collision pass. These cheap
             -- half-space projections only reuse recently verified planes so
@@ -1415,9 +777,7 @@ local function solveConstraints(chain, anchors, collision, counters,
     -- Reverse the first-sweep direction on the next fixed step as well as
     -- within this solve, preventing an even iteration count from always
     -- ending on and slowly favoring the same endpoint.
-    if advance_sweep ~= false then
-        chain._sweepForward = not chain._sweepForward
-    end
+    chain._sweepForward = not chain._sweepForward
 end
 
 local function ageCollisionContacts(chain, maximum_steps)
@@ -1428,19 +788,13 @@ local function ageCollisionContacts(chain, maximum_steps)
         return
     end
     for index = 1, #chain._particles do
-        local manifold = chain._collisionContacts[index]
-        if manifold ~= nil then
-            for plane_index = #manifold.planes, 1, -1 do
-                local contact = manifold.planes[plane_index]
-                contact.remainingSteps = math.min(
-                    contact.remainingSteps - 1,
-                    maximum_steps
-                )
-                if contact.remainingSteps <= 0 then
-                    table.remove(manifold.planes, plane_index)
-                end
-            end
-            if #manifold.planes == 0 then
+        local contact = chain._collisionContacts[index]
+        if contact ~= nil then
+            contact.remainingSteps = math.min(
+                contact.remainingSteps,
+                maximum_steps
+            ) - 1
+            if contact.remainingSteps <= 0 then
                 chain._collisionContacts[index] = nil
             end
         end
@@ -1457,27 +811,6 @@ local function collisionContactCount(chain)
     return count
 end
 
-local function collisionContactPlaneCount(chain)
-    local count = 0
-    for _, manifold in next, chain._collisionContacts do
-        count = count + #manifold.planes
-    end
-    return count
-end
-
-local function collisionReconciliationIterations(chain)
-    return math.min(
-        MAX_COLLISION_RECONCILIATION_ITERATIONS,
-        math.max(
-            MIN_COLLISION_RECONCILIATION_ITERATIONS,
-            math.ceil(
-                #chain._restLengths
-                    / COLLISION_RECONCILIATION_LINKS_PER_ITERATION
-            )
-        )
-    )
-end
-
 local function validatedCollisionOptions(chain, options)
     options = options or {}
     if type(options) ~= "table" or firstUnknownKey(options, UPDATE_KEYS) ~= nil then
@@ -1485,17 +818,6 @@ local function validatedCollisionOptions(chain, options)
     end
     local callback = rawget(options, "projectCollision")
     if callback ~= nil and type(callback) ~= "function" then
-        return nil, "invalid_options"
-    end
-    local link_callback = rawget(options, "projectLinkCollision")
-    local link_contact_callback = rawget(options, "projectLinkContact")
-    if link_contact_callback ~= nil then
-        if type(link_contact_callback) ~= "function" or link_callback ~= nil then
-            return nil, "invalid_options"
-        end
-        link_callback = link_contact_callback
-    end
-    if link_callback ~= nil and type(link_callback) ~= "function" then
         return nil, "invalid_options"
     end
     local passes = rawget(options, "collisionPasses")
@@ -1518,18 +840,6 @@ local function validatedCollisionOptions(chain, options)
         maximum = math.min(16, #chain._particles)
     end
     if not boundedInteger(maximum, 0, MAX_COLLISION_TESTS) then
-        return nil, "invalid_options"
-    end
-    local link_maximum = rawget(options, "maxLinkCollisionTestsPerStep")
-    if link_callback == nil then
-        if link_maximum ~= nil then
-            return nil, "invalid_options"
-        end
-        link_maximum = 0
-    elseif link_maximum == nil then
-        link_maximum = math.min(16, #chain._restLengths)
-    end
-    if not boundedInteger(link_maximum, 0, MAX_COLLISION_TESTS) then
         return nil, "invalid_options"
     end
     local radius = rawget(options, "collisionRadius")
@@ -1558,57 +868,18 @@ local function validatedCollisionOptions(chain, options)
         0,
         MAX_COLLISION_CONTACT_CACHE_STEPS
     ) or (contact_cache_steps > 0
-        and (response ~= "slide"
-            or ((callback == nil or passes <= 0)
-                and (link_callback == nil or link_maximum <= 0))))
-    then
-        return nil, "invalid_options"
-    end
-    local contact_tangential_damping_rate = rawget(
-        options,
-        "collisionContactTangentialDampingRate"
-    )
-    if contact_tangential_damping_rate == nil then
-        contact_tangential_damping_rate = 0
-    end
-    if not boundedNumber(contact_tangential_damping_rate)
-        or contact_tangential_damping_rate < 0
-        or contact_tangential_damping_rate
-            > MAX_COLLISION_CONTACT_TANGENTIAL_DAMPING_RATE
-        or (contact_tangential_damping_rate > 0
-            and contact_cache_steps <= 0)
-    then
-        return nil, "invalid_options"
-    end
-    local contact_link_damping_rate = rawget(
-        options,
-        "collisionContactLinkDampingRate"
-    )
-    if contact_link_damping_rate == nil then
-        contact_link_damping_rate = 0
-    end
-    if not boundedNumber(contact_link_damping_rate)
-        or contact_link_damping_rate < 0
-        or contact_link_damping_rate
-            > MAX_COLLISION_CONTACT_LINK_DAMPING_RATE
-        or (contact_link_damping_rate > 0
-            and contact_cache_steps <= 0)
+        and (response ~= "slide" or callback == nil or passes <= 0))
     then
         return nil, "invalid_options"
     end
     return {
         callback = callback,
-        linkCallback = link_callback,
-        barycentric = link_contact_callback ~= nil,
         passes = passes,
         maximum = maximum,
         perStep = per_step,
         radius = radius,
         response = response,
         contactCacheSteps = contact_cache_steps,
-        contactTangentialDampingRate = contact_tangential_damping_rate,
-        contactLinkDampingRate = contact_link_damping_rate,
-        linkMaximum = link_maximum,
     }
 end
 
@@ -1661,16 +932,6 @@ local function remainingEligible(chain, start_index, count)
     return false
 end
 
-local function recordCollisionException(counters, operation, index, failure)
-    counters.failures = counters.failures + 1
-    counters.exceptions = counters.exceptions + 1
-    -- Retain one bounded string, never an arbitrary object thrown by plugin
-    -- code. Formatting such an object could itself invoke a failing metamethod.
-    local message = type(failure) == "string" and failure:sub(1, 1024)
-        or ("non-string error (" .. type(failure) .. ")")
-    counters.lastException = operation .. " at " .. tostring(index) .. ": " .. message
-end
-
 local function collisionPass(chain, collision, counters, budget)
     local count = #chain._particles
     local scanned = 0
@@ -1690,7 +951,8 @@ local function collisionPass(chain, collision, counters, budget)
                 collision.radius
             )
             if not ok then
-                recordCollisionException(counters, "projectCollision", index, corrected)
+                counters.failures = counters.failures + 1
+                counters.exceptions = counters.exceptions + 1
             elseif corrected ~= nil then
                 corrected = vector(corrected)
                 if corrected == nil then
@@ -1755,16 +1017,16 @@ local function collisionPass(chain, collision, counters, budget)
                             particle.previous = next_previous
                             if collision.contactCacheSteps > 0 then
                                 if normal ~= nil then
-                                    rememberCollisionContact(
-                                        chain,
-                                        index,
-                                        corrected,
-                                        normal,
-                                        collision.contactCacheSteps
-                                    )
+                                    chain._collisionContacts[index] = {
+                                        point = copyVector(corrected),
+                                        normal = copyVector(normal),
+                                        remainingSteps =
+                                            collision.contactCacheSteps,
+                                    }
                                 else
                                     -- A correction without a usable normal
                                     -- cannot safely refresh a contact plane.
+                                    chain._collisionContacts[index] = nil
                                 end
                             end
                             counters.hits = counters.hits + 1
@@ -1797,216 +1059,6 @@ local function collisionPass(chain, collision, counters, budget)
     )
 end
 
-local function linkCollisionTarget(chain, link_index)
-    local left = chain._particles[link_index]
-    local right = chain._particles[link_index + 1]
-    if not right.pinned and right.inverseMass > 0 then
-        return link_index + 1, left, right
-    end
-    if not left.pinned and left.inverseMass > 0 then
-        return link_index, right, left
-    end
-    return nil
-end
-
-local function testLinkCollision(chain, collision, counters, budget, link_index)
-    if collision.barycentric then
-        local left, right = routes.queryLeg(chain, link_index)
-        counters.linkTests = counters.linkTests + 1
-        budget.tests = budget.tests + 1
-        local ok, contact = pcall(collision.linkCallback, link_index,
-            copyVector(left.position), copyVector(right.position),
-            collision.radius, chain._restLengths[link_index])
-        if not ok then
-            recordCollisionException(counters, "projectLinkContact", link_index, contact)
-        elseif contact ~= nil then
-            local point = type(contact) == "table" and vector(contact.point)
-            local normal = type(contact) == "table" and vector(contact.normal)
-            normal = normal and normalized(normal)
-            local fraction = type(contact) == "table" and contact.fraction
-            if point == nil or normal == nil or not finiteNumber(fraction)
-                or fraction < 0 or fraction > 1 then
-                counters.failures = counters.failures + 1
-                counters.malformed = counters.malformed + 1
-            else
-                routes.rememberContact(chain, link_index, left, right,
-                    point, normal, fraction, collision.radius, collision.contactCacheSteps)
-                routes.projectContacts(chain, counters)
-                counters.linkHits = counters.linkHits + 1
-            end
-        end
-        return
-    end
-    local particle_index, start_particle, target_particle =
-        linkCollisionTarget(chain, link_index)
-    if particle_index == nil then
-        return
-    end
-    -- linkCollisionTarget returns both particles whenever it returns an index.
-    ---@cast start_particle -nil
-    ---@cast target_particle -nil
-    counters.linkTests = counters.linkTests + 1
-    budget.tests = budget.tests + 1
-    local ok, corrected, contact = pcall(
-        collision.linkCallback,
-        link_index,
-        particle_index,
-        copyVector(start_particle.position),
-        copyVector(target_particle.position),
-        collision.radius,
-        chain._restLengths[link_index]
-    )
-    if not ok then
-        recordCollisionException(counters, "projectLinkCollision", link_index, corrected)
-    elseif corrected ~= nil then
-        corrected = vector(corrected)
-        if corrected == nil then
-            counters.failures = counters.failures + 1
-            counters.malformed = counters.malformed + 1
-        else
-            local normal
-            local contact_valid = true
-            if collision.response == "slide" then
-                local normal_error
-                normal, normal_error = slideContactNormal(contact)
-                if normal_error == "missing" then
-                    counters.withoutNormal = counters.withoutNormal + 1
-                elseif normal_error ~= nil then
-                    contact_valid = false
-                    counters.failures = counters.failures + 1
-                    counters.malformed = counters.malformed + 1
-                    if normal_error == "invalid" then
-                        counters.invalidNormals = counters.invalidNormals + 1
-                    end
-                end
-            else
-                local invalid_normal
-                contact_valid, invalid_normal = validProjectContact(contact)
-                if not contact_valid then
-                    counters.failures = counters.failures + 1
-                    counters.malformed = counters.malformed + 1
-                    if invalid_normal then
-                        counters.invalidNormals = counters.invalidNormals + 1
-                    end
-                end
-            end
-
-            if contact_valid then
-                local projection = subtract(corrected, target_particle.position)
-                local translated_previous = add(
-                    target_particle.previous,
-                    projection
-                )
-                local next_previous = translated_previous
-                if normal ~= nil then
-                    local displacement = subtract(
-                        corrected,
-                        translated_previous
-                    )
-                    local normal_component = dot(displacement, normal)
-                    if normal_component < 0 then
-                        displacement = subtract(
-                            displacement,
-                            scale(normal, normal_component)
-                        )
-                    end
-                    next_previous = subtract(corrected, displacement)
-                end
-                if vectorIsFinite(translated_previous)
-                    and vectorIsFinite(next_previous)
-                then
-                    target_particle.position = corrected
-                    target_particle.previous = next_previous
-                    if collision.contactCacheSteps > 0 then
-                        if normal ~= nil then
-                            rememberCollisionContact(
-                                chain,
-                                particle_index,
-                                corrected,
-                                normal,
-                                collision.contactCacheSteps
-                            )
-                        else
-                            -- Keep any recently verified manifold; a response
-                            -- without a normal cannot safely replace it.
-                        end
-                    end
-                    counters.linkHits = counters.linkHits + 1
-                    counters.maxLinkProjection = math.max(
-                        counters.maxLinkProjection,
-                        math.min(MAX_ABS_COORDINATE, length(projection))
-                    )
-                else
-                    counters.failures = counters.failures + 1
-                    counters.malformed = counters.malformed + 1
-                end
-            end
-        end
-    elseif contact ~= nil then
-        counters.failures = counters.failures + 1
-        counters.malformed = counters.malformed + 1
-    end
-end
-
-local function prioritizedContactLinks(chain)
-    local result = {}
-    local link_count = #chain._restLengths
-    for index in pairs(chain._routes.contacts) do result[index] = true end
-    for _, guide in ipairs(chain._routes.guides) do result[guide.linkIndex] = true end
-    for particle_index in next, chain._collisionContacts do
-        if particle_index > 1 then
-            result[particle_index - 1] = true
-        end
-        if particle_index <= link_count then
-            result[particle_index] = true
-        end
-    end
-    return result
-end
-
-local function linkCollisionPass(chain, collision, counters, budget)
-    local count = #chain._restLengths
-    local tested = {}
-    local prioritized = prioritizedContactLinks(chain)
-    local priority_start = chain._linkCollisionPriorityCursor
-    local priority_maximum = math.floor(budget.maximum / 2)
-
-    -- Reserve at least half the budget for an independent coverage cursor.
-    -- Contacts must not starve untouched spans. A one-query budget uses only
-    -- coverage; larger budgets service contacts first in their own rotation.
-    for offset = 0, count - 1 do
-        if budget.tests >= priority_maximum then
-            break
-        end
-        local link_index = (priority_start + offset - 1) % count + 1
-        if prioritized[link_index] then
-            tested[link_index] = true
-            chain._linkCollisionPriorityCursor = link_index % count + 1
-            testLinkCollision(chain, collision, counters, budget, link_index)
-        end
-    end
-
-    local scanned = 0
-    while scanned < count and budget.tests < budget.maximum do
-        local link_index = chain._linkCollisionCursor
-        chain._linkCollisionCursor = link_index % count + 1
-        scanned = scanned + 1
-        if not tested[link_index] then
-            tested[link_index] = true
-            testLinkCollision(chain, collision, counters, budget, link_index)
-        end
-    end
-
-    for link_index = 1, count do
-        if not tested[link_index]
-            and linkCollisionTarget(chain, link_index) ~= nil
-        then
-            return false
-        end
-    end
-    return true
-end
-
 local function emptyCollisionCounters()
     return {
         tests = 0,
@@ -2020,18 +1072,6 @@ local function emptyCollisionCounters()
         maxProjection = 0,
         cachedProjections = 0,
         maxCachedProjection = 0,
-        contactConstraintApplications = 0,
-        maxContactConstraintRestriction = 0,
-        predictiveContactConstraintApplications = 0,
-        maxPredictiveContactDistance = 0,
-        contactDampingApplications = 0,
-        maxContactDamping = 0,
-        contactLinkDampingApplications = 0,
-        maxContactLinkDamping = 0,
-        linkTests = 0,
-        linkHits = 0,
-        linkBudgetExhaustedSteps = 0,
-        maxLinkProjection = 0,
     }
 end
 
@@ -2053,9 +1093,6 @@ local function commitCollisionDiagnostics(chain, counters)
         counters.failures
     )
     diagnostics.lastCallbackExceptions = counters.exceptions
-    if counters.lastException ~= nil then
-        diagnostics.lastCallbackError = counters.lastException
-    end
     diagnostics.callbackExceptions = saturatingAdd(
         diagnostics.callbackExceptions,
         counters.exceptions
@@ -2095,75 +1132,6 @@ local function commitCollisionDiagnostics(chain, counters)
     diagnostics.maxCachedCollisionProjection = math.max(
         diagnostics.maxCachedCollisionProjection,
         counters.maxCachedProjection
-    )
-    diagnostics.contactConstraintApplications =
-        counters.contactConstraintApplications
-    diagnostics.totalContactConstraintApplications = saturatingAdd(
-        diagnostics.totalContactConstraintApplications,
-        counters.contactConstraintApplications
-    )
-    diagnostics.lastMaxContactConstraintRestriction =
-        counters.maxContactConstraintRestriction
-    diagnostics.maxContactConstraintRestriction = math.max(
-        diagnostics.maxContactConstraintRestriction,
-        counters.maxContactConstraintRestriction
-    )
-    diagnostics.predictiveContactConstraintApplications =
-        counters.predictiveContactConstraintApplications
-    diagnostics.totalPredictiveContactConstraintApplications = saturatingAdd(
-        diagnostics.totalPredictiveContactConstraintApplications,
-        counters.predictiveContactConstraintApplications
-    )
-    diagnostics.lastMaxPredictiveContactDistance =
-        counters.maxPredictiveContactDistance
-    diagnostics.maxPredictiveContactDistance = math.max(
-        diagnostics.maxPredictiveContactDistance,
-        counters.maxPredictiveContactDistance
-    )
-    diagnostics.contactDampingApplications =
-        counters.contactDampingApplications
-    diagnostics.totalContactDampingApplications = saturatingAdd(
-        diagnostics.totalContactDampingApplications,
-        counters.contactDampingApplications
-    )
-    diagnostics.lastMaxContactDamping = counters.maxContactDamping
-    diagnostics.maxContactDamping = math.max(
-        diagnostics.maxContactDamping,
-        counters.maxContactDamping
-    )
-    diagnostics.contactLinkDampingApplications =
-        counters.contactLinkDampingApplications
-    diagnostics.totalContactLinkDampingApplications = saturatingAdd(
-        diagnostics.totalContactLinkDampingApplications,
-        counters.contactLinkDampingApplications
-    )
-    diagnostics.lastMaxContactLinkDamping =
-        counters.maxContactLinkDamping
-    diagnostics.maxContactLinkDamping = math.max(
-        diagnostics.maxContactLinkDamping,
-        counters.maxContactLinkDamping
-    )
-    diagnostics.linkCollisionTests = counters.linkTests
-    diagnostics.totalLinkCollisionTests = saturatingAdd(
-        diagnostics.totalLinkCollisionTests,
-        counters.linkTests
-    )
-    diagnostics.linkCollisionHits = counters.linkHits
-    diagnostics.totalLinkCollisionHits = saturatingAdd(
-        diagnostics.totalLinkCollisionHits,
-        counters.linkHits
-    )
-    diagnostics.linkCollisionBudgetExhaustedSteps =
-        counters.linkBudgetExhaustedSteps
-    diagnostics.totalLinkCollisionBudgetExhaustedSteps = saturatingAdd(
-        diagnostics.totalLinkCollisionBudgetExhaustedSteps,
-        counters.linkBudgetExhaustedSteps
-    )
-    diagnostics.lastMaxLinkCollisionProjection =
-        counters.maxLinkProjection
-    diagnostics.maxLinkCollisionProjection = math.max(
-        diagnostics.maxLinkCollisionProjection,
-        counters.maxLinkProjection
     )
 end
 
@@ -2371,10 +1339,7 @@ function verlet.newChain(spec)
         _lastDirections = {},
         _updating = false,
         _collisionCursor = 1,
-        _linkCollisionCursor = 1,
-        _linkCollisionPriorityCursor = 1,
         _collisionContacts = {},
-        _routes = routes.new(),
         _sweepForward = true,
         _diagnostics = {
             accumulator = 0,
@@ -2406,30 +1371,6 @@ function verlet.newChain(spec)
             totalCachedCollisionProjections = 0,
             lastMaxCachedCollisionProjection = 0,
             maxCachedCollisionProjection = 0,
-            contactConstraintApplications = 0,
-            totalContactConstraintApplications = 0,
-            lastMaxContactConstraintRestriction = 0,
-            maxContactConstraintRestriction = 0,
-            predictiveContactConstraintApplications = 0,
-            totalPredictiveContactConstraintApplications = 0,
-            lastMaxPredictiveContactDistance = 0,
-            maxPredictiveContactDistance = 0,
-            contactDampingApplications = 0,
-            totalContactDampingApplications = 0,
-            lastMaxContactDamping = 0,
-            maxContactDamping = 0,
-            contactLinkDampingApplications = 0,
-            totalContactLinkDampingApplications = 0,
-            lastMaxContactLinkDamping = 0,
-            maxContactLinkDamping = 0,
-            linkCollisionTests = 0,
-            totalLinkCollisionTests = 0,
-            linkCollisionHits = 0,
-            totalLinkCollisionHits = 0,
-            linkCollisionBudgetExhaustedSteps = 0,
-            totalLinkCollisionBudgetExhaustedSteps = 0,
-            lastMaxLinkCollisionProjection = 0,
-            maxLinkCollisionProjection = 0,
             lastError = nil,
         },
     }, Chain)
@@ -2479,88 +1420,6 @@ end
 
 function Chain:segmentCount()
     return #self._restLengths
-end
-
-function Chain:restLengths()
-    local result = {}
-    for index, rest_length in ipairs(self._restLengths) do
-        result[index] = rest_length
-    end
-    return result
-end
-
-function Chain:addGuide(id, link_index, position, options)
-    local ok, err = mutationAllowed(self)
-    if not ok then return nil, err end
-    position = vector(position)
-    options = options or {}
-    if type(options) ~= "table" then return nil, "invalid_spec" end
-    local static = options.staticFriction == nil and 0 or options.staticFriction
-    local dynamic = options.dynamicFriction == nil and 0 or options.dynamicFriction
-    if type(id) ~= "string" or #id < 1 or #id > 96
-        or not boundedInteger(link_index, 1, #self._restLengths)
-        or position == nil or not finiteNumber(static) or static < 0 or static > 2
-        or not finiteNumber(dynamic) or dynamic < 0 or dynamic > static
-        or firstUnknownKey(options, {staticFriction=true,dynamicFriction=true}) then
-        return nil, "invalid_spec"
-    end
-    return routes.add(self, id, link_index, position, static, dynamic)
-end
-
-function Chain:removeGuide(id)
-    local ok, err = mutationAllowed(self)
-    if not ok then return nil, err end
-    return routes.remove(self, id)
-end
-
-function Chain:guides()
-    return routes.copy(self._routes.guides)
-end
-
-function Chain:routedPoints()
-    return routes.points(self, self:points())
-end
-
-function Chain:velocities()
-    local result = {}
-    for i, particle in ipairs(self._particles) do
-        result[i] = scale(subtract(particle.position, particle.previous), 1 / self._fixedStep)
-    end
-    return result
-end
-
--- Defensive, offset contact planes for consumers that revalidate static
--- support while suspending a resting visual chain. At most two per node/link.
-function Chain:contactPlanes()
-    local result = {}
-    for i = 1, #self._particles do
-        for _, plane in ipairs((self._collisionContacts[i] or {}).planes or {}) do
-            result[#result + 1] = {position=copyVector(plane.point), normal=copyVector(plane.normal)}
-        end
-        for _, contact in ipairs(self._routes.contacts[i] or {}) do
-            result[#result + 1] = {position=copyVector(contact.point), normal=copyVector(contact.normal)}
-        end
-    end
-    return result
-end
-
-function Chain:setRestLengths(rest_lengths)
-    local ok, err = mutationAllowed(self)
-    if not ok then
-        return nil, err
-    end
-    local validated, total = validateRestLengthArray(
-        rest_lengths,
-        #self._restLengths
-    )
-    if validated == nil then
-        return nil, "invalid_spec"
-    end
-
-    self._restLengths = validated
-    self._totalRestLength = total
-    refreshDiagnostics(self, true)
-    return true
 end
 
 function Chain:pin(index, position)
@@ -2740,15 +1599,11 @@ function Chain:resetState(points, options)
     end
     self._accumulator = 0
     self._collisionCursor = 1
-    self._linkCollisionCursor = 1
-    self._linkCollisionPriorityCursor = 1
     self._collisionContacts = {}
-    self._routes = routes.new()
     self._sweepForward = true
     self._diagnostics.accumulator = 0
     self._diagnostics.lastSubsteps = 0
     self._diagnostics.lastError = nil
-    self._diagnostics.lastCallbackError = nil
     refreshDiagnostics(self, true)
     return true
 end
@@ -2793,7 +1648,6 @@ function Chain:teleport(offset)
         particle.pinTarget = value.pinTarget
     end
     self._collisionContacts = {}
-    self._routes = routes.new()
     refreshDiagnostics(self, true)
     return true
 end
@@ -2811,6 +1665,33 @@ function Chain:update(dt, options)
         self._diagnostics.lastError = err
         return nil, err
     end
+    if dt == 0 then
+        self._diagnostics.lastSubsteps = 0
+        local counters = emptyCollisionCounters()
+        commitCollisionDiagnostics(self, counters)
+        self._diagnostics.lastError = nil
+        return {
+            substeps = 0,
+            droppedTime = 0,
+            accumulator = self._accumulator,
+            collisionTests = 0,
+            collisionHits = 0,
+            callbackFailures = 0,
+            callbackExceptions = 0,
+            malformedCorrections = 0,
+            contactsWithoutNormal = 0,
+            invalidCollisionNormals = 0,
+            collisionBudgetExhaustedSteps = 0,
+            maxCollisionProjection = 0,
+            cachedCollisionProjections = 0,
+            maxCachedCollisionProjection = 0,
+            activeCollisionContacts = collisionContactCount(self),
+            overstretched = self._diagnostics.overstretched,
+            spanError = self._diagnostics.spanError,
+        }
+    end
+
+    local saved = checkpoint(self)
     local safe_dt = math.min(dt, MAX_SAFE_UPDATE_TIME)
     local dropped_this_update = dt > safe_dt and (dt - safe_dt) or 0
     local accumulated = self._accumulator + safe_dt
@@ -2835,55 +1716,7 @@ function Chain:update(dt, options)
         self._diagnostics.lastError = "invalid_dt"
         return nil, "invalid_dt"
     end
-    -- No integration means no particle, pin target, contact or route mutation.
-    -- Save the pre-update accumulator only when rollback can be needed.
-    local saved = substeps > 0 and checkpoint(self) or nil
     self._accumulator = math.min(remainder, self._fixedStep * (1 - 1e-12))
-
-    if substeps == 0 then
-        self._diagnostics.accumulator = self._accumulator
-        self._diagnostics.droppedTime = saturatingAdd(
-            self._diagnostics.droppedTime, dropped_this_update
-        )
-        self._diagnostics.lastSubsteps = 0
-        local counters = emptyCollisionCounters()
-        commitCollisionDiagnostics(self, counters)
-        self._diagnostics.lastError = nil
-        return {
-            substeps = 0,
-            droppedTime = dropped_this_update,
-            accumulator = self._accumulator,
-            collisionTests = 0,
-            collisionHits = 0,
-            callbackFailures = 0,
-            callbackExceptions = 0,
-            malformedCorrections = 0,
-            contactsWithoutNormal = 0,
-            invalidCollisionNormals = 0,
-            collisionBudgetExhaustedSteps = 0,
-            maxCollisionProjection = 0,
-            cachedCollisionProjections = 0,
-            maxCachedCollisionProjection = 0,
-            contactConstraintApplications = 0,
-            maxContactConstraintRestriction = 0,
-            predictiveContactConstraintApplications = 0,
-            maxPredictiveContactDistance = 0,
-            contactDampingApplications = 0,
-            maxContactDamping = 0,
-            contactLinkDampingApplications = 0,
-            maxContactLinkDamping = 0,
-            linkCollisionTests = 0,
-            linkCollisionHits = 0,
-            linkCollisionBudgetExhaustedSteps = 0,
-            maxLinkCollisionProjection = 0,
-            activeCollisionContacts = collisionContactCount(self),
-            activeCollisionContactPlanes = collisionContactPlaneCount(self),
-            collisionReconciliationIterations =
-                collisionReconciliationIterations(self),
-            overstretched = self._diagnostics.overstretched,
-            spanError = self._diagnostics.spanError,
-        }
-    end
 
     local counters = emptyCollisionCounters()
     local outer_budget = {
@@ -2891,13 +1724,13 @@ function Chain:update(dt, options)
         maximum = collision.maximum,
     }
     self._updating = true
-    local succeeded, failure = xpcall(function()
+    local succeeded, failure = pcall(function()
         for substep = 1, substeps do
             integrate(self)
-            routes.afterIntegrate(self)
             local anchors = advancePins(self, substep / substeps)
             measureConstraintError(self, true)
             solveConstraints(self, anchors, collision, counters)
+            ageCollisionContacts(self, collision.contactCacheSteps)
             local budget = outer_budget
             if collision.perStep then
                 budget = {
@@ -2906,7 +1739,6 @@ function Chain:update(dt, options)
                 }
             end
             local budget_exhausted = false
-            local collision_hits_before = counters.hits + counters.linkHits
             for _ = 1, collision.passes do
                 if not collisionPass(self, collision, counters, budget) then
                     budget_exhausted = true
@@ -2917,57 +1749,11 @@ function Chain:update(dt, options)
                 counters.budgetExhaustedSteps =
                     counters.budgetExhaustedSteps + 1
             end
-            if collision.linkCallback ~= nil then
-                local link_budget = {
-                    tests = 0,
-                    maximum = collision.linkMaximum,
-                }
-                if not linkCollisionPass(
-                    self,
-                    collision,
-                    counters,
-                    link_budget
-                ) then
-                    counters.linkBudgetExhaustedSteps =
-                        counters.linkBudgetExhaustedSteps + 1
-                end
-            end
-            if collision.contactCacheSteps > 0
-                and (collisionContactCount(self) > 0
-                    or next(self._routes.contacts) ~= nil)
-                and counters.hits + counters.linkHits
-                    > collision_hits_before
-            then
-                -- Fresh contact corrections can disturb neighboring distance
-                -- constraints. Reconcile both systems before the next Verlet
-                -- integration step so they cannot trade the same error back
-                -- and forth at a sharp edge.
-                solveConstraints(
-                    self,
-                    anchors,
-                    collision,
-                    counters,
-                    collisionReconciliationIterations(self),
-                    false
-                )
-            end
-            dampCollisionContactTangents(
-                self,
-                collision.contactTangentialDampingRate,
-                counters
-            )
-            dampCollisionContactLinks(
-                self,
-                collision.contactLinkDampingRate,
-                counters
-            )
-            ageCollisionContacts(self, collision.contactCacheSteps)
-            routes.finishStep(self)
-            if not allStateFinite(self) or not routeStateFinite(self) then
+            if not allStateFinite(self) then
                 error("non_finite_state")
             end
         end
-    end, traceback)
+    end)
     self._updating = false
     if not succeeded then
         restoreCheckpoint(self, saved)
@@ -3005,28 +1791,7 @@ function Chain:update(dt, options)
         maxCollisionProjection = counters.maxProjection,
         cachedCollisionProjections = counters.cachedProjections,
         maxCachedCollisionProjection = counters.maxCachedProjection,
-        contactConstraintApplications =
-            counters.contactConstraintApplications,
-        maxContactConstraintRestriction =
-            counters.maxContactConstraintRestriction,
-        predictiveContactConstraintApplications =
-            counters.predictiveContactConstraintApplications,
-        maxPredictiveContactDistance =
-            counters.maxPredictiveContactDistance,
-        contactDampingApplications = counters.contactDampingApplications,
-        maxContactDamping = counters.maxContactDamping,
-        contactLinkDampingApplications =
-            counters.contactLinkDampingApplications,
-        maxContactLinkDamping = counters.maxContactLinkDamping,
-        linkCollisionTests = counters.linkTests,
-        linkCollisionHits = counters.linkHits,
-        linkCollisionBudgetExhaustedSteps =
-            counters.linkBudgetExhaustedSteps,
-        maxLinkCollisionProjection = counters.maxLinkProjection,
         activeCollisionContacts = collisionContactCount(self),
-        activeCollisionContactPlanes = collisionContactPlaneCount(self),
-        collisionReconciliationIterations =
-            collisionReconciliationIterations(self),
         overstretched = self._diagnostics.overstretched,
         spanError = self._diagnostics.spanError,
     }
@@ -3203,12 +1968,6 @@ end
 function Chain:diagnostics()
     local source = self._diagnostics
     return {
-        activeRouteGuides = #self._routes.guides,
-        guideMigrations = self._routes.migrations,
-        guideFrictionApplications = self._routes.frictionApplications,
-        linkContactClamps = self._routes.contactClamps,
-        totalGuideMaterialTravel = self._routes.totalMaterialTravel,
-        maxGuideMaterialTravel = self._routes.maxMaterialTravel,
         accumulator = self._accumulator,
         lastSubsteps = source.lastSubsteps,
         substeps = source.lastSubsteps,
@@ -3228,7 +1987,6 @@ function Chain:diagnostics()
         lastCallbackFailures = source.lastCallbackFailures,
         callbackExceptions = source.callbackExceptions,
         lastCallbackExceptions = source.lastCallbackExceptions,
-        lastCallbackError = source.lastCallbackError,
         malformedCorrections = source.malformedCorrections,
         lastMalformedCorrections = source.lastMalformedCorrections,
         contactsWithoutNormal = source.contactsWithoutNormal,
@@ -3247,49 +2005,7 @@ function Chain:diagnostics()
             source.lastMaxCachedCollisionProjection,
         maxCachedCollisionProjection =
             source.maxCachedCollisionProjection,
-        contactConstraintApplications =
-            source.contactConstraintApplications,
-        totalContactConstraintApplications =
-            source.totalContactConstraintApplications,
-        lastMaxContactConstraintRestriction =
-            source.lastMaxContactConstraintRestriction,
-        maxContactConstraintRestriction =
-            source.maxContactConstraintRestriction,
-        predictiveContactConstraintApplications =
-            source.predictiveContactConstraintApplications,
-        totalPredictiveContactConstraintApplications =
-            source.totalPredictiveContactConstraintApplications,
-        lastMaxPredictiveContactDistance =
-            source.lastMaxPredictiveContactDistance,
-        maxPredictiveContactDistance =
-            source.maxPredictiveContactDistance,
-        contactDampingApplications = source.contactDampingApplications,
-        totalContactDampingApplications =
-            source.totalContactDampingApplications,
-        lastMaxContactDamping = source.lastMaxContactDamping,
-        maxContactDamping = source.maxContactDamping,
-        contactLinkDampingApplications =
-            source.contactLinkDampingApplications,
-        totalContactLinkDampingApplications =
-            source.totalContactLinkDampingApplications,
-        lastMaxContactLinkDamping =
-            source.lastMaxContactLinkDamping,
-        maxContactLinkDamping = source.maxContactLinkDamping,
-        linkCollisionTests = source.linkCollisionTests,
-        totalLinkCollisionTests = source.totalLinkCollisionTests,
-        linkCollisionHits = source.linkCollisionHits,
-        totalLinkCollisionHits = source.totalLinkCollisionHits,
-        linkCollisionBudgetExhaustedSteps =
-            source.linkCollisionBudgetExhaustedSteps,
-        totalLinkCollisionBudgetExhaustedSteps =
-            source.totalLinkCollisionBudgetExhaustedSteps,
-        lastMaxLinkCollisionProjection =
-            source.lastMaxLinkCollisionProjection,
-        maxLinkCollisionProjection = source.maxLinkCollisionProjection,
         activeCollisionContacts = collisionContactCount(self),
-        activeCollisionContactPlanes = collisionContactPlaneCount(self),
-        collisionReconciliationIterations =
-            collisionReconciliationIterations(self),
         lastError = source.lastError,
         lastErrorCode = source.lastError,
     }

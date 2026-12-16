@@ -1,8 +1,6 @@
 ---@omw-context none
 
--- F17's segment shading as the core lane's per-slot planes (Rope Arrow #41,
--- the F17 proposal's section 3). Pure arithmetic: the renderer calls planes()
--- when it copies a segment from an accepted snapshot, never per frame.
+-- Precompute the lighting coefficients when a segment's appearance changes.
 local shading = {}
 
 -- Lanczos (g = 7, nine coefficients). Lua has no gamma function; this one

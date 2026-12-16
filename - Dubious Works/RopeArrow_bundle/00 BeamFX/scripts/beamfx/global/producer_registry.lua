@@ -4,6 +4,7 @@ local constants = require("scripts.beamfx.shared.constants")
 local authoring = require("scripts.beamfx.shared.authoring")
 local validation = require("scripts.beamfx.shared.validation")
 local traceback = require("scripts.beamfx.shared.log").traceback
+local unpack = table.unpack or unpack
 
 local producer_registry = {}
 
@@ -13,6 +14,7 @@ local FACADE_METHODS = {
     "upsert",
     "emit",
     "upsertPath",
+    "replacePathPoints",
     "replaceSegments",
     "appendSegments",
     "renew",
@@ -287,12 +289,12 @@ function producer_registry.new(options)
             rejectBoundary(state, true)
             return nil, "stale_producer"
         end
-        local value, err, detail = expander(...)
+        local value, err, detail, internal = expander(...)
         if value == nil then
             rejectBoundary(state, false)
             return nil, err, detail
         end
-        return value
+        return value, nil, nil, internal
     end
 
     local function makeFacade(state)
@@ -359,7 +361,7 @@ function producer_registry.new(options)
             }
         end
         facade.upsertPath = function(_, local_beam_id, spec)
-            local expanded, err, detail = expandForFacade(
+            local expanded, err, detail, path_metadata = expandForFacade(
                 state,
                 authoring.expandPathSpec,
                 spec
@@ -369,9 +371,33 @@ function producer_registry.new(options)
             end
             return callBroker(
                 state,
-                "upsert",
+                "upsertPath",
                 local_beam_id,
-                expanded
+                expanded,
+                path_metadata
+            )
+        end
+        facade.replacePathPoints = function(
+            _,
+            local_beam_id,
+            points,
+            options
+        )
+            local expanded, err, detail = expandForFacade(
+                state,
+                authoring.expandPathPoints,
+                points,
+                "points"
+            )
+            if expanded == nil then
+                return nil, err, detail
+            end
+            return callBroker(
+                state,
+                "replacePathPoints",
+                local_beam_id,
+                expanded,
+                options
             )
         end
         facade.replaceSegments = function(

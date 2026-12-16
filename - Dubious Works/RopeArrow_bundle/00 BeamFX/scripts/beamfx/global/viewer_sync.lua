@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | none
 
 local default_constants = require("scripts.beamfx.shared.constants")
 local default_protocol = require("scripts.beamfx.shared.protocol")
@@ -194,8 +194,8 @@ function viewer_sync.new(options)
     end
 
     local function markForReconcile(record, reason, now)
-        record.needsReconcile = true
         record.reconcileSpace = currentSpaceKey(record.object)
+        record.needsReconcile = true
         record.reconcileReason = reason or "delivery_retry"
         record.retryAt = retryTime(now) + retry_seconds
         if not record.deliveryFailureLogged then
@@ -225,6 +225,7 @@ function viewer_sync.new(options)
                 viewerSyncGeneration = 0,
                 spaceKey = nil,
                 delivered = {},
+                deliveredSerial = {},
                 tombstoneCount = 0,
                 needsReconcile = false,
                 deliveryFailureLogged = false,
@@ -239,9 +240,6 @@ function viewer_sync.new(options)
     end
 
     local function snapshotPacket(record, beam)
-        -- The batch owns this defensive broker export. Nested data is read-only
-        -- through synchronous sendToViewer; OpenMW serializes it before return.
-        -- Each recipient owns a fresh envelope and deserialized event payload.
         local identity = copyIdentity(beam)
         identity.source = "beamfx"
         identity.protocolVersion = protocol.VERSION
@@ -280,26 +278,199 @@ function viewer_sync.new(options)
             type(beam.audience) == "table" and beam.audience.mode or nil)
     end
 
+    local function geometryPacket(record, beam)
+        local identity = copyIdentity(beam)
+        local geometry = beam.geometry
+        identity.source = "beamfx"
+        identity.protocolVersion = protocol.VERSION
+        identity.rendererSession = record.rendererSession
+        identity.viewerSyncGeneration = record.viewerSyncGeneration
+        identity.revision = beam.revision
+        identity.segmentCount = geometry.segmentCount
+        identity.points = geometry.points
+        identity.pathOffsets = geometry.pathOffsets
+        identity.loopLength = geometry.loopLength
+        return identity
+    end
+
+    -- A batch must stay inside the receiver's packet-value budget, so large
+    -- sets are split. The estimate counts each number plus per-update fields.
+    local GEOMETRY_BATCH_VALUE_BUDGET = math.floor(
+        (tonumber(constants.MAX_PACKET_VALUES) or 16384) * 0.7
+    )
+
+    local function geometryUpdate(beam)
+        local geometry = beam.geometry
+        return {
+            producerId = beam.producerId,
+            producerGeneration = beam.producerGeneration,
+            localBeamId = beam.localBeamId,
+            beamGeneration = beam.beamGeneration,
+            revision = beam.revision,
+            segmentCount = geometry.segmentCount,
+            points = geometry.points,
+            pathOffsets = geometry.pathOffsets,
+            loopLength = geometry.loopLength,
+        }
+    end
+
+    -- Sends everything queued for one viewer during this update. Entries are
+    -- re-checked first: a reconcile or delivery failure since they were
+    -- queued has already replaced or invalidated what they would have sent.
+    local function flushGeometry(record, now)
+        local queue = record.geometryQueue
+        if queue == nil then
+            return
+        end
+        record.geometryQueue = nil
+        if not record.ready or record.needsReconcile then
+            return
+        end
+        local pending = {}
+        for _, beam in ipairs(queue) do
+            local key = beam.compositeRenderKey
+            local delivered_revision = record.delivered[key]
+            if safeInteger(delivered_revision, 1)
+                and delivered_revision < beam.revision
+                and record.deliveredSerial[key] == beam.appearanceSerial
+                and eligible(record, beam)
+            then
+                pending[#pending + 1] = beam
+            end
+        end
+        if #pending == 0 then
+            return
+        end
+        if #pending == 1 then
+            local beam = pending[1]
+            if not send(
+                record,
+                protocol.events.RENDER_GEOMETRY,
+                geometryPacket(record, beam)
+            ) then
+                markForReconcile(record, "snapshot_delivery_failed", now)
+                return
+            end
+            record.delivered[beam.compositeRenderKey] = beam.revision
+            return
+        end
+
+        local index = 1
+        while index <= #pending do
+            local updates = {}
+            local first = index
+            local values = 0
+            while index <= #pending do
+                local beam = pending[index]
+                local cost = beam.geometry.segmentCount * 4 + 20
+                if #updates > 0
+                    and values + cost > GEOMETRY_BATCH_VALUE_BUDGET
+                then
+                    break
+                end
+                updates[#updates + 1] = geometryUpdate(beam)
+                values = values + cost
+                index = index + 1
+            end
+            if not send(record, protocol.events.RENDER_GEOMETRY_BATCH, {
+                source = "beamfx",
+                protocolVersion = protocol.VERSION,
+                providerEpoch = state.providerEpoch,
+                rendererSession = record.rendererSession,
+                viewerSyncGeneration = record.viewerSyncGeneration,
+                updates = updates,
+            }) then
+                markForReconcile(record, "snapshot_delivery_failed", now)
+                return
+            end
+            for sent = first, index - 1 do
+                local beam = pending[sent]
+                record.delivered[beam.compositeRenderKey] = beam.revision
+            end
+        end
+    end
+
     local function sendSnapshot(record, beam, now)
         if not eligible(record, beam) then
             return true
         end
-        local delivered_revision =
-            record.delivered[beam.compositeRenderKey]
+        local key = beam.compositeRenderKey
+        local delivered_revision = record.delivered[key]
         if safeInteger(delivered_revision, 1)
             and delivered_revision >= beam.revision
         then
             return true
         end
+
+        local full = beam
+        if beam.append ~= nil then
+            -- The change only added segments. A viewer that holds the beam
+            -- at exactly the revision the append started from needs just the
+            -- new segments.
+            if safeInteger(delivered_revision, 1)
+                and delivered_revision == beam.append.baseRevision
+            then
+                local packet = snapshotPacket(record, beam)
+                packet.appendBaseRevision = beam.append.baseRevision
+                packet.retainFromSerial = beam.append.retainFromSerial
+                if not send(record, protocol.events.RENDER_APPEND, packet) then
+                    markForReconcile(record, "snapshot_delivery_failed", now)
+                    return false
+                end
+                record.delivered[key] = beam.revision
+                record.deliveredSerial[key] = beam.appearanceSerial
+                return true
+            end
+            -- Any other viewer needs the complete beam; export it once.
+            full = beam.fullExport
+            if full == nil then
+                full = type(broker.exportSnapshot) == "function"
+                        and broker:exportSnapshot(key, now)
+                    or false
+                beam.fullExport = full
+            end
+            if not full then
+                return true
+            end
+        elseif beam.geometry ~= nil then
+            -- The change only moved path points. A viewer that already holds
+            -- this beam's current appearance needs just the new positions.
+            if safeInteger(delivered_revision, 1)
+                and record.deliveredSerial[key] == beam.appearanceSerial
+            then
+                -- Queued, not sent: every geometry update for this viewer in
+                -- the current update leaves as one event (see flushGeometry).
+                local queue = record.geometryQueue
+                if queue == nil then
+                    queue = {}
+                    record.geometryQueue = queue
+                end
+                queue[#queue + 1] = beam
+                return true
+            end
+            -- Any other viewer needs the complete beam; export it once.
+            full = beam.fullExport
+            if full == nil then
+                full = type(broker.exportSnapshot) == "function"
+                        and broker:exportSnapshot(key, now)
+                    or false
+                beam.fullExport = full
+            end
+            if not full then
+                return true
+            end
+        end
+
         if not send(
             record,
             protocol.events.RENDER_SNAPSHOT,
-            snapshotPacket(record, beam)
+            snapshotPacket(record, full)
         ) then
             markForReconcile(record, "snapshot_delivery_failed", now)
             return false
         end
-        record.delivered[beam.compositeRenderKey] = beam.revision
+        record.delivered[key] = full.revision
+        record.deliveredSerial[key] = full.appearanceSerial
         return true
     end
 
@@ -359,6 +530,7 @@ function viewer_sync.new(options)
         record.viewerSyncGeneration = generation
         record.spaceKey = currentSpaceKey(record.object)
         record.delivered = {}
+        record.deliveredSerial = {}
         record.tombstoneCount = 0
         record.needsReconcile = false
         record.reconcileReason = nil
@@ -454,6 +626,7 @@ function viewer_sync.new(options)
             record.lastReadySerial = 0
             record.viewerSyncGeneration = 0
             record.delivered = {}
+            record.deliveredSerial = {}
             record.tombstoneCount = 0
             record.needsReconcile = false
             record.deliveryFailureLogged = false
@@ -623,6 +796,7 @@ function viewer_sync.new(options)
                     removePacket(record, change)
                 ) then
                     record.delivered[change.compositeRenderKey] = nil
+                    record.deliveredSerial[change.compositeRenderKey] = nil
                     record.tombstoneCount =
                         record.tombstoneCount + 1
                 else
@@ -703,7 +877,7 @@ function viewer_sync.new(options)
             return nil, "provider_reset"
         end
         sweep(now)
-        local changes, err, processedChanges = broker:drainChanges(now, needsSnapshot)
+        local changes, err, processed = broker:drainChanges(now, needsSnapshot)
         if changes == nil then
             return nil, err or "provider_reset"
         end
@@ -716,8 +890,11 @@ function viewer_sync.new(options)
                 processSnapshot(change, now)
             end
         end
+        for _, record in pairs(state.viewersById) do
+            flushGeometry(record, now)
+        end
         return {
-            processedChanges = processedChanges,
+            processedChanges = processed or #changes,
         }
     end
 
@@ -785,6 +962,8 @@ function viewer_sync.new(options)
             }
             record.viewerSyncGeneration = 0
             record.delivered = {}
+            record.deliveredSerial = {}
+            record.geometryQueue = nil
             record.tombstoneCount = 0
             record.needsReconcile = false
             record.deliveryFailureLogged = false

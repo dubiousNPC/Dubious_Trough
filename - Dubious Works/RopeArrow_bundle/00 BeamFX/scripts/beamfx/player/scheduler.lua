@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 
@@ -51,64 +51,30 @@ local function candidateLess(left, right)
     return left.order < right.order
 end
 
-local function siftWorstDown(candidates, index)
-    local candidate = candidates[index]
-    local count = #candidates
-    while index * 2 <= count do
-        local child = index * 2
-        if child < count and candidateLess(candidates[child], candidates[child + 1]) then
-            child = child + 1
+local function groupedCandidates(candidates)
+    local groups = {}
+    local keys = {}
+    for _, candidate in ipairs(candidates or {}) do
+        local producer_key = tostring(candidate.producerKey or "")
+        if producer_key ~= "" then
+            local group = groups[producer_key]
+            if group == nil then
+                group = {
+                    key = producer_key,
+                    candidates = {},
+                    nextIndex = 1,
+                }
+                groups[producer_key] = group
+                keys[#keys + 1] = producer_key
+            end
+            group.candidates[#group.candidates + 1] = candidate
         end
-        if not candidateLess(candidate, candidates[child]) then
-            break
-        end
-        candidates[index] = candidates[child]
-        index = child
     end
-    candidates[index] = candidate
-end
-
--- Admission owns its records until selectAdmission consumes it, within one
--- frame only. No geometry/rank cache or scheduling state lives here.
-function scheduler.newAdmission()
-    return { groups = {}, keys = {}, eligibleSegments = 0 }
-end
-
--- Transfers candidate ownership; returns only a rejected/displaced record,
--- which the caller may overwrite. A retained record must not be mutated.
-function scheduler.offer(admission, candidate)
-    admission.eligibleSegments = admission.eligibleSegments + 1
-    local producer_key = tostring(candidate.producerKey or "")
-    if producer_key == "" then
-        return candidate
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        table.sort(groups[key].candidates, candidateLess)
     end
-    local group = admission.groups[producer_key]
-    if group == nil then
-        group = { candidates = {}, nextIndex = 1 }
-        admission.groups[producer_key] = group
-        admission.keys[#admission.keys + 1] = producer_key
-    end
-    local candidates = group.candidates
-    if #candidates < constants.SEGMENT_CAPACITY then
-        candidates[#candidates + 1] = candidate
-        return nil
-    end
-
-    -- No producer can consume more than the whole frame's display capacity.
-    -- Delay heap construction so small groups retain the append/sort path.
-    if not group.heap then
-        for index = math.floor(#candidates / 2), 1, -1 do
-            siftWorstDown(candidates, index)
-        end
-        group.heap = true
-    end
-    if not candidateLess(candidate, candidates[1]) then
-        return candidate
-    end
-    local displaced = candidates[1]
-    candidates[1] = candidate
-    siftWorstDown(candidates, 1)
-    return displaced
+    return groups, keys
 end
 
 local function firstIndex(keys, cursor_key)
@@ -171,7 +137,7 @@ local function hasUnserved(state)
     return next(state.unserved) ~= nil
 end
 
-local function selectGroups(groups, keys, eligible_count, requested_capacity, state)
+function scheduler.select(candidates, requested_capacity, state)
     local schedule_state = state or scheduler.new()
     local capacity = math.max(
         0,
@@ -183,16 +149,13 @@ local function selectGroups(groups, keys, eligible_count, requested_capacity, st
     if capacity == 0 then
         return {}, {
             eligibleProducers = 0,
-            eligibleSegments = eligible_count,
+            eligibleSegments = #(candidates or {}),
             selectedSegments = 0,
             cycleNumber = schedule_state.cycleNumber,
-        }
+        }, candidates or {}
     end
 
-    table.sort(keys)
-    for _, key in ipairs(keys) do
-        table.sort(groups[key].candidates, candidateLess)
-    end
+    local groups, keys = groupedCandidates(candidates)
     if #keys == 0 then
         schedule_state.cycleActive = false
         schedule_state.cycleMembers = {}
@@ -202,16 +165,15 @@ local function selectGroups(groups, keys, eligible_count, requested_capacity, st
             eligibleSegments = 0,
             selectedSegments = 0,
             cycleNumber = schedule_state.cycleNumber,
-        }
+        }, {}
     end
 
     reconcileCycle(schedule_state, groups, keys)
     local selected = {}
     local cursor_index = firstIndex(keys, schedule_state.cursorKey)
 
-    -- Mandatory one-segment selection quantum. This phase persists across
-    -- frames and gives the ceil(P / 64) admission bound. Later palette
-    -- rejection can prevent visible service indefinitely.
+    -- Mandatory one-segment service quantum. This phase persists across frames
+    -- and is the source of the ceil(P / 128) tiled service bound.
     while #selected < capacity and hasUnserved(schedule_state) do
         local key, index = nextMatching(keys, cursor_index, function(candidate_key)
             local group = groups[candidate_key]
@@ -254,9 +216,21 @@ local function selectGroups(groups, keys, eligible_count, requested_capacity, st
         end
     end
 
+    local selected_set = {}
+    for _, candidate in ipairs(selected) do
+        selected_set[candidate] = true
+    end
+    local remaining = {}
+    for _, candidate in ipairs(candidates or {}) do
+        if not selected_set[candidate] then
+            remaining[#remaining + 1] = candidate
+        end
+    end
+    table.sort(remaining, candidateLess)
+
     return selected, {
         eligibleProducers = #keys,
-        eligibleSegments = eligible_count,
+        eligibleSegments = #(candidates or {}),
         selectedSegments = #selected,
         cycleNumber = schedule_state.cycleNumber,
         cycleComplete = completed_cycle,
@@ -267,37 +241,129 @@ local function selectGroups(groups, keys, eligible_count, requested_capacity, st
             end
             return count
         end)(),
-    }
+    }, remaining
 end
 
-function scheduler.selectAdmission(admission, requested_capacity, state)
-    return selectGroups(admission.groups, admission.keys, admission.eligibleSegments, requested_capacity, state)
-end
+-- Divide an already fair, priority-ordered selection into fixed-capacity
+-- pages without allowing a page to exceed its behavior-profile budget.
+-- Candidates rejected only because both pages have exhausted their discrete
+-- profile classes are replaced from `backfill` whenever possible.
+function scheduler.packPages(selected, backfill, options)
+    options = options or {}
+    local page_count = math.max(1, math.floor(
+        tonumber(options.pageCount) or constants.SEGMENT_PAGE_COUNT or 2
+    ))
+    local page_capacity = math.max(0, math.floor(
+        tonumber(options.pageCapacity) or constants.SEGMENT_PAGE_CAPACITY or 64
+    ))
+    local palette_capacity = math.max(0, math.floor(
+        tonumber(options.paletteCapacity) or constants.PALETTES_PER_PAGE or 16
+    ))
+    local class_key = type(options.classKey) == "function"
+        and options.classKey
+        or function(candidate)
+            return candidate and candidate.paletteClassKey
+        end
+    local palette_key = type(options.paletteKey) == "function"
+        and options.paletteKey
+        or function(candidate)
+            return candidate and candidate.paletteKey
+        end
 
-function scheduler.select(candidates, requested_capacity, state)
-    -- Preserve simple grouping below the display cap; no heap or admission
-    -- record is needed when every candidate can be retained.
-    if #(candidates or {}) <= constants.SEGMENT_CAPACITY then
-        local groups, keys = {}, {}
-        for _, candidate in ipairs(candidates or {}) do
-            local producer_key = tostring(candidate.producerKey or "")
-            if producer_key ~= "" then
-                local group = groups[producer_key]
-                if group == nil then
-                    group = { candidates = {}, nextIndex = 1 }
-                    groups[producer_key] = group
-                    keys[#keys + 1] = producer_key
+    local pages = {}
+    for page_index = 1, page_count do
+        pages[page_index] = {
+            segments = {},
+            classes = {},
+            classCount = 0,
+            palettes = {},
+            paletteCount = 0,
+        }
+    end
+
+    local function candidatePage(candidate)
+        local class = tostring(class_key(candidate) or "")
+        local key = tostring(palette_key(candidate) or class)
+        local best_page = nil
+        local best_rank = math.huge
+        local best_size = math.huge
+        for page_index, page in ipairs(pages) do
+            local size = #page.segments
+            if size < page_capacity then
+                local rank = nil
+                if page.palettes[key] then
+                    rank = 0
+                elseif page.paletteCount < palette_capacity then
+                    rank = 1
+                elseif page.classes[class] then
+                    -- The page can preserve the discrete behavior by using
+                    -- its nearest continuous-value profile for this class.
+                    rank = 2
                 end
-                group.candidates[#group.candidates + 1] = candidate
+                if rank ~= nil
+                    and (
+                        best_page == nil
+                        or rank < best_rank
+                        or (rank == best_rank and size < best_size)
+                    )
+                then
+                    best_page = page_index
+                    best_rank = rank
+                    best_size = size
+                end
             end
         end
-        return selectGroups(groups, keys, #(candidates or {}), requested_capacity, state)
+        return best_page, class, key
     end
-    local admission = scheduler.newAdmission()
-    for _, candidate in ipairs(candidates or {}) do
-        scheduler.offer(admission, candidate)
+
+    local packed = {}
+    local rejected = {}
+    local function admit(candidate, is_backfill)
+        if #packed >= page_count * page_capacity then
+            return false
+        end
+        local page_index, class, key = candidatePage(candidate)
+        if page_index == nil then
+            rejected[#rejected + 1] = candidate
+            return false
+        end
+        local page = pages[page_index]
+        if not page.palettes[key]
+            and page.paletteCount < palette_capacity
+        then
+            page.palettes[key] = true
+            page.paletteCount = page.paletteCount + 1
+        end
+        if not page.classes[class] then
+            page.classes[class] = true
+            page.classCount = page.classCount + 1
+        end
+        candidate.renderPage = page_index - 1
+        page.segments[#page.segments + 1] = candidate
+        packed[#packed + 1] = candidate
+        if is_backfill then
+            candidate.paletteBackfill = true
+        end
+        return true
     end
-    return scheduler.selectAdmission(admission, requested_capacity, state)
+
+    for _, candidate in ipairs(selected or {}) do
+        admit(candidate, false)
+    end
+    local primary_count = #packed
+    for _, candidate in ipairs(backfill or {}) do
+        if #packed >= page_count * page_capacity then
+            break
+        end
+        admit(candidate, true)
+    end
+
+    return pages, packed, {
+        selectedSegments = #packed,
+        backfilledSegments = #packed - primary_count,
+        rejectedByPalette = #rejected,
+        pageCount = page_count,
+    }
 end
 
 function scheduler.serviceWindowFrames(producer_count)

@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 
@@ -92,8 +92,9 @@ function styles.aliases()
     return copy
 end
 
--- The neutral metadata module owns packing and decoding. These lazy entry
--- points preserve the styles.lua interface used by existing renderers.
+-- The renderer calls these functions through styles.lua. Keep those
+-- entry points as lazy compatibility shims while metadata ownership moves to
+-- the neutral metadata module.
 function styles.encodeMetadata(style, palette_index, opacity, intensity, seed)
     return require("scripts.beamfx.shared.metadata").encode(
         style,

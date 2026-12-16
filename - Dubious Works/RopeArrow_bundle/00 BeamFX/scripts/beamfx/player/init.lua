@@ -197,7 +197,25 @@ local function initializePrimaryRenderer()
         return false
     end
 
-    state.renderer = require("scripts.beamfx.player.renderer")
+    local ok, renderer_or_error = pcall(
+        require,
+        "scripts.beamfx.player.renderer"
+    )
+    if not ok or type(renderer_or_error) ~= "table" then
+        state.rendererLoadFailed = true
+        state.nextRendererRetryAt =
+            current_real_time + RENDERER_RETRY_SECONDS
+        if not state.rendererFailureLogged then
+            state.rendererFailureLogged = true
+            log.error(string.format(
+                "BeamFX player renderer initialization failed err=%s",
+                tostring(renderer_or_error)
+            ))
+        end
+        return false
+    end
+
+    state.renderer = renderer_or_error
     state.rendererLoadFailed = false
     local renderer_session = freshRendererSession()
     if type(state.renderer.beginRendererSession) ~= "function" then
@@ -312,7 +330,7 @@ local function onFrame(dt)
     then
         sendResync("renderer_resync_retry", false)
     end
-    state.renderer.onFrame()
+    state.renderer.onFrame(dt)
 end
 
 local function dispatch(method_name, payload)
@@ -367,18 +385,6 @@ function renderer_interface.status()
     return result
 end
 
--- F16's engine check, for the console: shows the core lane's image and its
--- mip levels at the screen's top left, drawn by a technique of its own.
--- Returns false when this script is not the renderer or the inset could not
--- be switched on.
-function renderer_interface.setTextureDiagnostic(enabled)
-    assert(type(enabled) == "boolean", "setTextureDiagnostic expects a boolean")
-    if state.role ~= "primary" or state.renderer == nil then
-        return false
-    end
-    return state.renderer.setTextureDiagnostic(enabled)
-end
-
 return {
     interfaceName = "BeamFXRenderer",
     interface = renderer_interface,
@@ -389,6 +395,15 @@ return {
     eventHandlers = {
         [protocol.events.RENDER_SNAPSHOT] = function(payload)
             dispatch("onSnapshot", payload)
+        end,
+        [protocol.events.RENDER_APPEND] = function(payload)
+            dispatch("onAppend", payload)
+        end,
+        [protocol.events.RENDER_GEOMETRY] = function(payload)
+            dispatch("onGeometry", payload)
+        end,
+        [protocol.events.RENDER_GEOMETRY_BATCH] = function(payload)
+            dispatch("onGeometryBatch", payload)
         end,
         [protocol.events.RENDER_REMOVE] = function(payload)
             dispatch("onProtocolRemove", payload)

@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 local protocol = require("scripts.beamfx.shared.protocol")
@@ -100,6 +100,9 @@ local function packetContext(state, packet, result)
     then
         return nil, "renderer_session_mismatch"
     end
+    if packet.viewerSyncGeneration < state.viewerSyncGeneration then
+        return nil, "stale_viewer_sync_generation"
+    end
     if state.providerEpoch == nil then
         requestResync(state, result, "provider_epoch_uninitialized")
         return nil, "provider_epoch_uninitialized"
@@ -131,21 +134,17 @@ local function removeLiveKey(state, result, key)
     end
 end
 
--- Generation maps outlive individual removals and reset with liveByKey.
--- An unseen identity therefore cannot have a live generation to supersede.
 local function supersedeProducerGeneration(state, result, producer_id, generation)
     local current = state.latestProducerGeneration[producer_id]
     if current ~= nil and generation < current then
         return nil, "stale_producer_generation"
     end
     if current == nil or generation > current then
-        if current ~= nil then
-            for key, entry in pairs(state.liveByKey) do
-                if entry.producerId == producer_id
-                    and entry.producerGeneration ~= generation
-                then
-                    removeLiveKey(state, result, key)
-                end
+        for key, entry in pairs(state.liveByKey) do
+            if entry.producerId == producer_id
+                and entry.producerGeneration ~= generation
+            then
+                removeLiveKey(state, result, key)
             end
         end
         state.latestProducerGeneration[producer_id] = generation
@@ -174,15 +173,13 @@ local function supersedeBeamGeneration(state, result, packet)
         return nil, "stale_beam_generation"
     end
     if current == nil or packet.beamGeneration > current then
-        if current ~= nil then
-            for key, entry in pairs(state.liveByKey) do
-                if entry.producerId == packet.producerId
-                    and entry.producerGeneration == packet.producerGeneration
-                    and entry.localBeamId == packet.localBeamId
-                    and entry.beamGeneration ~= packet.beamGeneration
-                then
-                    removeLiveKey(state, result, key)
-                end
+        for key, entry in pairs(state.liveByKey) do
+            if entry.producerId == packet.producerId
+                and entry.producerGeneration == packet.producerGeneration
+                and entry.localBeamId == packet.localBeamId
+                and entry.beamGeneration ~= packet.beamGeneration
+            then
+                removeLiveKey(state, result, key)
             end
         end
         producer_beams.byLocalId[packet.localBeamId] = packet.beamGeneration
@@ -256,6 +253,132 @@ function protocol_state.applySnapshot(state, payload)
     }
     result.accepted = true
     result.packet = packet
+    return result
+end
+
+-- An append packet extends the beam this reducer holds at exactly the packet's
+-- base revision. Anything else means the two sides disagree about what the
+-- viewer has, and the only safe repair is a complete resynchronization.
+function protocol_state.applyAppend(state, payload)
+    local result = newResult("append")
+    local packet, err = protocol.validateAppend(payload)
+    if packet == nil then
+        result.error = err
+        return result
+    end
+    local ok
+    ok, err = packetContext(state, packet, result)
+    if not ok then
+        result.error = err
+        return result
+    end
+    ok, err = acceptGeneration(state, result, packet)
+    if not ok then
+        result.error = err
+        return result
+    end
+    if state.tombstonesByKey[packet.compositeRenderKey] ~= nil then
+        result.error = "removed_generation"
+        return result
+    end
+    local existing = state.liveByKey[packet.compositeRenderKey]
+    if existing == nil then
+        requestResync(state, result, "append_without_snapshot")
+        result.error = "append_without_snapshot"
+        return result
+    end
+    if packet.revision <= existing.revision then
+        result.error = "stale_revision"
+        return result
+    end
+    if existing.revision ~= packet.appendBaseRevision then
+        requestResync(state, result, "append_base_mismatch")
+        result.error = "append_base_mismatch"
+        return result
+    end
+    existing.revision = packet.revision
+    result.accepted = true
+    result.packet = packet
+    return result
+end
+
+-- A geometry packet only makes sense on top of a snapshot this reducer has
+-- already accepted for the same beam generation. Without that base the only
+-- safe repair is a complete resynchronization.
+-- Orders one validated geometry packet whose session context has already been
+-- checked. Returns true, or nil and the reason it was not applied.
+local function acceptGeometry(state, result, packet)
+    local ok, err = acceptGeneration(state, result, packet)
+    if not ok then
+        return nil, err
+    end
+    if state.tombstonesByKey[packet.compositeRenderKey] ~= nil then
+        return nil, "removed_generation"
+    end
+    local existing = state.liveByKey[packet.compositeRenderKey]
+    if existing == nil then
+        requestResync(state, result, "geometry_without_snapshot")
+        return nil, "geometry_without_snapshot"
+    end
+    if packet.revision <= existing.revision then
+        return nil, "stale_revision"
+    end
+    existing.revision = packet.revision
+    return true
+end
+
+function protocol_state.applyGeometry(state, payload)
+    local result = newResult("geometry")
+    local packet, err = protocol.validateGeometry(payload)
+    if packet == nil then
+        result.error = err
+        return result
+    end
+    local ok
+    ok, err = packetContext(state, packet, result)
+    if not ok then
+        result.error = err
+        return result
+    end
+    ok, err = acceptGeometry(state, result, packet)
+    if not ok then
+        result.error = err
+        return result
+    end
+    result.accepted = true
+    result.packet = packet
+    return result
+end
+
+-- A batch shares one session context. Each update is then ordered on its own:
+-- a stale or superseded update is skipped without affecting the others.
+-- result.packets lists the updates to apply; result.rejected counts the rest
+-- and result.error keeps the first reason.
+function protocol_state.applyGeometryBatch(state, payload)
+    local result = newResult("geometry_batch")
+    result.packets = {}
+    result.rejected = 0
+    local batch, err = protocol.validateGeometryBatch(payload)
+    if batch == nil then
+        result.error = err
+        return result
+    end
+    local ok
+    ok, err = packetContext(state, batch, result)
+    if not ok then
+        result.error = err
+        return result
+    end
+    for _, packet in ipairs(batch.updates) do
+        ok, err = acceptGeometry(state, result, packet)
+        if ok then
+            result.packets[#result.packets + 1] = packet
+        else
+            result.rejected = result.rejected + 1
+            result.error = result.error or err
+        end
+    end
+    result.accepted = true
     return result
 end
 
@@ -367,6 +490,10 @@ function protocol_state.applyViewerReconcileReset(state, payload)
         return result
     end
 
+    if packet.newViewerSyncGeneration < state.viewerSyncGeneration then
+        result.error = "stale_viewer_sync_generation"
+        return result
+    end
     if state.providerEpoch == nil then
         state.providerEpoch = packet.providerEpoch
     elseif state.providerEpoch ~= packet.providerEpoch
@@ -390,11 +517,6 @@ function protocol_state.applyViewerReconcileReset(state, payload)
         return result
     end
 
-    -- Generations are ordered only within their owning provider epoch.
-    if packet.newViewerSyncGeneration < state.viewerSyncGeneration then
-        result.error = "stale_viewer_sync_generation"
-        return result
-    end
     if packet.newViewerSyncGeneration == state.viewerSyncGeneration then
         state.providerEpochConfirmed = true
         result.accepted = true

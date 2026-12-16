@@ -7,13 +7,27 @@ A mod that asks BeamFX to draw something is called a **producer**. BeamFX
 combines the beams from every producer into one shared compositor, keeps their
 IDs and state separate, and divides limited render capacity fairly.
 
-BeamFX is visual only. It does not perform collision, raycasting, damage,
-target selection, spell cancellation, projectile cleanup, sounds, meshes, or
-saved gameplay. If BeamFX is missing or temporarily unavailable, a well-made
-producer should lose only its beam visuals.
+BeamFX handles visuals. The mod requesting a beam handles world queries,
+damage, targeting, sounds and saved gameplay. If BeamFX is missing or
+temporarily unavailable, a well-made producer should lose only its beam visuals.
 
-> **Alpha status:** this is package `0.1.0-alpha.14`, public API `1.12`.
+> **Alpha.15** ships as `0.1.0-alpha.15` with public API `1.13`.
 > BeamFX is free software licensed under GPL-3.0-or-later.
+
+## What's new in Alpha.15
+
+- Draw [textured, lit ropes](docs/USAGE.md#textured-rope) with continuous
+  fiber patterns and smoother joints between compatible opaque filaments.
+- Route a rope through a [sliding guide](docs/VERLET.md#advanced-ropes), adjust
+  link lengths or check for contact between particles. Existing mods keep the
+  same lightweight solver until they opt in.
+- Moving paths keep the 128-segment tiled renderer, incremental uploads and
+  batched geometry updates. All styles still share one full-resolution
+  composition pass.
+
+Upgrading from Alpha.12 or Alpha.13? Select the new BeamFX directory in place
+of the old one and disable any separate Advanced Ropes preview. This package
+contains the complete mod. Keep one `beamfx.omwscripts` entry enabled.
 
 ## Start here
 
@@ -66,8 +80,10 @@ content=<consumer mod manifest>
 
 This order is recommended for clarity, not a substitute for lazy API
 acquisition. The BeamFX data root must remain available so the renderer can
-load `shaders/beamfx_core_v10.omwfx`, `shaders/beamfx_electric_v10.omwfx` and
-the core lane's image in `textures/beamfx/`.
+load `shaders/beamfx_tiled_v11.omwfx`. Keep the included
+`textures/beamfx/rope_fiber.dds` with the mod for textured ropes.
+The v6 core and electric resources provide an automatic 64-segment fallback
+if the tiled shader cannot load.
 
 In OpenMW `0.51`, enable postprocessing through
 **Launcher → Settings → Visuals → Post Processing** or
@@ -79,8 +95,9 @@ entry is:
 enabled = true
 ```
 
-Do not add either BeamFX shader to the F2 postprocessing chain. BeamFX loads
-and controls both resources dynamically.
+Do not add any BeamFX shader to the F2 postprocessing chain. BeamFX loads and
+controls the ABI 11 tiled resource and both ABI 6 fallback resources
+dynamically.
 
 Install only one copy of BeamFX. Compatible duplicates remain inert as a
 safety measure, but duplicates are not a supported deployment model.
@@ -115,8 +132,8 @@ local beamId, err, detail = producer:emit({
 opaque ID, builds the segment or connected path, and supplies a transient
 lifecycle and fade. Most one-shot effects do not need to retain `beamId`.
 
-The [Verlet tether example](examples/verlet_tether) demonstrates registration,
-provider and space changes, and republishing visuals with ordinary OpenMW Lua.
+The [tether example](examples/verlet_tether) shows how to register lazily,
+handle provider resets, republish points and remove the beam.
 
 The two framework interfaces are:
 
@@ -168,12 +185,7 @@ The canonical segment controls introduced in API 1.2 let each segment:
 - add a dark or non-emissive base beneath its glow;
 - fade along its physical start and end;
 - soften intersections with scene depth and respond to fog;
-- display a solid, traveling, pulsing, or dashed longitudinal pattern;
-- carry a repeating rope image on a solid opaque filament (`surface`, API
-  1.11; mapped onto the rope's round surface since 1.12);
-- be lit by a fixed round light or by OpenMW's ambient light plus the sun or
-  moon (`shading`, API 1.12; point lights such as lamps and torches are not
-  included).
+- display a solid, traveling, pulsing, or dashed longitudinal pattern.
 
 Connected pattern segments can share one continuous pattern by assigning each
 segment a cumulative `longitudinal.pathOffset`. Copy-paste examples are in
@@ -183,7 +195,12 @@ segment a cumulative `longitudinal.pathOffset`. Copy-paste examples are in
 two or more points. `segmentDefaults` applies shared appearance once while
 individual segments remain free to override it.
 
-API 1.10 also provides an engine-independent position-Verlet chain at
+The [rope material](docs/API.md#rope-surface-and-lighting) applies to a
+solid, opaque, constant-radius filament with zero emission and no endpoint
+fades. Texture and lighting work independently. Lighting can follow the
+scene's ambient light and sun or moon, or use a fixed round highlight.
+
+BeamFX provides an engine-independent position-Verlet chain at
 `scripts.beamfx.shared.verlet`. It produces connected BeamFX segments for
 visual ropes, tethers, cables, and flexible beam paths while the consumer keeps
 ownership of anchors, forces, collision policy, persistence, and gameplay. Its
@@ -192,12 +209,8 @@ and an opt-in zero-restitution sliding response, with either an outer-update or
 explicit per-fixed-step query budget.
 It can also retain recent verified contact planes briefly and reapply them
 between link iterations without increasing world-query cost.
-An opt-in directed link-collision callback can test the spans between particles
-and project one movable endpoint, closing the thin-obstacle gap without adding
-world dependencies to the solver.
-Per-link rest lengths can be read and atomically replaced, allowing a consumer
-to model conserved material flow through its own guide or wrap topology without
-giving the generic solver world-query or gameplay responsibilities.
+Path-authored beams can use `producer:replacePathPoints(...)` to publish a
+fixed-topology chain without restamping its appearance or animation identity.
 See [Verlet chains](docs/VERLET.md).
 
 Plasma particle travel is controlled by `plasmaFlowSpeed`. Its default is `90`
@@ -218,23 +231,35 @@ segments automatically.
 The compositor can display up to:
 
 ```text
-64 segments
-16 distinct appearance/feature profiles per shader lane
+128 segments (two 64-record pages)
+up to 32 appearance/feature profiles (16 per page)
 ```
 
 Accepted logical state is bounded separately and may exceed those physical
-limits. When many producers compete for the 64 visible slots, BeamFX uses a
-deterministic fair scheduler. At the maximum supported producer count, every
-eligible producer has at least one segment selected within two frames.
-Palette admission happens afterward; incompatible profiles can prevent a
-selected producer from becoming visible indefinitely.
+limits. When many producers compete for the 128 visible slots, BeamFX uses a
+deterministic fair scheduler. The tiled backend can give every one of the 128
+supported producers a first selection opportunity in one frame. A segment can
+still fail closed afterward if more than 32 mutually incompatible feature
+classes cannot fit the two page-local palettes.
 
-Electric segments use a separate renderer that is enabled only while an
-electric segment is selected. Lua uploads conservative per-segment radii and
-a camera-relative world AABB. The shader rebases these bounds to the render
-eye, rejects rays outside them, and renders directly into the full-resolution
-scene with depth-aware occlusion. Other styles remain full resolution, and the
-logical state and fair 64-segment selection contract are unchanged.
+The tiled renderer stages two independent 64-record pages, builds a compact
+16-by-16-pixel tile mask, and evaluates only the records whose complete visual
+envelopes can reach each tile. Conservative CPU bounds include electric
+displacement and fail open around the near plane, so an arc is not dropped just
+because both endpoints are offscreen. All styles still compose once at full
+resolution with the existing depth-aware behavior.
+
+The ABI 11 tiled renderer skips unchanged data and groups records into
+16-segment chunks. If the rope image is missing or invalid, the renderer can
+still draw the underlying filament and its lighting. If the tiled shader
+fails to load, BeamFX falls back to the ABI 6 core and electric pair. That
+backend handles 64 visible segments and draws ordinary untextured, unlit
+filaments without the new joint treatment.
+
+A moving beam only needs fresh data for the chunks it changes. This reduces
+uniform-array uploads on stock OpenMW 0.51. See
+[OpenMW issue 9339](https://gitlab.com/OpenMW/openmw/-/work_items/9339)
+for the engine-side cost.
 
 ## Missing-provider behavior
 
@@ -296,37 +321,32 @@ visual state after recovery. Gameplay must remain independent.
 
 | Track | Version |
 |---|---|
-| Package | `0.1.0-alpha.14` |
-| Public API | `1.12` |
-| Private render protocol | `7` |
-| Shader ABI | `10` |
+| Package | `0.1.0-alpha.15` |
+| Public API | `1.13` |
+| Private render protocol | `8` |
+| Shader ABI | `11` |
 
 These tracks change independently. A public API-major change is the signal for
 producer compatibility; private protocol and shader-ABI details are owned by
 BeamFX.
-
-## Development
-
-BeamFX keeps its own source, examples and tests. Consumer mods such as
-Rope Arrow live in separate repositories. Run checks from this root using
-[tests/README.md](tests/README.md); edit shaders through
-[the source workflow](shaders/src/README.md). The
-[documentation index](docs/README.md) distinguishes current guides from
-historical evidence. Only the manifest, `scripts/beamfx/`, and the two
-current ABI 10 shader files and `textures/beamfx/` are needed for this runtime
-package.
 
 ## Documentation
 
 - [Usage guide](docs/USAGE.md) — learn by building effects.
 - [API reference](docs/API.md) — exact contracts and schemas.
 - [Verlet chains](docs/VERLET.md) — animated visual ropes and tethers.
+- [Test guide](tests/README.md) — run the standalone Lua checks.
 - [Verlet tether fixture](examples/verlet_tether) — opt-in in-game smoke test.
 - [Verlet collision fixture](examples/verlet_collision) — opt-in PLAYER/GLOBAL
   static-world collision probe.
 - [Changelog](CHANGELOG.md) — public package history.
 
-## License
+## Credits and license
+
+Alpha.15 adapts rope physics, filament rendering, the rope texture and
+selected BeamFX maintenance and recovery changes from
+`BeamFX_alpha.14_contact-path_2026-12-11.zip`. The advanced solver includes
+the three contact-path optimizations supplied with that archive.
 
 BeamFX is licensed under the [GNU General Public License](LICENSE), version 3
 or (at your option) any later version (`GPL-3.0-or-later`).

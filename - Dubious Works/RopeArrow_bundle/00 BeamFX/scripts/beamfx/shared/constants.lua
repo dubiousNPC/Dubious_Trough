@@ -1,19 +1,29 @@
----@omw-context none
+---@omw-context global | player | none
 
 local constants = {
-    PACKAGE_VERSION = "0.1.0-alpha.14",
+    PACKAGE_VERSION = "0.1.0-alpha.15",
     API_MAJOR = 1,
-    API_MINOR = 12,
-    PROTOCOL_VERSION = 7,
-    SHADER_ABI = 10,
-    SHADER_RESOURCE = "beamfx_core_v10",
-    ELECTRIC_SHADER_RESOURCE = "beamfx_electric_v10",
-    -- F16's engine check: the rope image inset, a technique of its own.
-    TEXTURE_INSET_RESOURCE = "beamfx_texture_inset_v10",
+    API_MINOR = 13,
+    PROTOCOL_VERSION = 8,
+    SHADER_ABI = 11,
+    SHADER_RESOURCE = "beamfx_core_v6",
+    ELECTRIC_SHADER_RESOURCE = "beamfx_electric_v6",
+    TILED_SHADER_RESOURCE = "beamfx_tiled_v11",
     PRODUCER_API_SHAPE = "facade",
 
-    SEGMENT_CAPACITY = 64,
-    PALETTE_CAPACITY = 16, -- Independent capacity of each shader lane.
+    -- The tiled backend stages two independent 64-record pages into a tiny
+    -- data target. Keep the page and legacy limits explicit: ABI 6 still
+    -- consumes one page and must never receive the public 128-record capacity
+    -- by accident. ABI 11 uploads each page as four 16-record chunks so only
+    -- chunks whose contents changed are re-sent.
+    LEGACY_SEGMENT_CAPACITY = 64,
+    SEGMENT_PAGE_CAPACITY = 64,
+    SEGMENT_PAGE_COUNT = 2,
+    RECORD_CHUNK_SIZE = 16,
+    SEGMENT_CAPACITY = 128,
+    PALETTE_CAPACITY = 16,
+    TILED_PALETTE_CAPACITY = 32,
+    PALETTES_PER_PAGE = 16,
 
     MAX_PRODUCER_ID_LENGTH = 96,
     MAX_PRODUCER_DISPLAY_NAME_LENGTH = 128,
@@ -39,10 +49,10 @@ local constants = {
     MAX_TOMBSTONES_PER_VIEWER = 1024,
     MAX_RENDERER_TOMBSTONES = 1024,
 
-    FAIRNESS_CAPACITY = 64,
-    -- Scheduler admission only; palette rejection can still prevent display.
-    -- At the public registration limit, ceil(128 / 64) is exactly two frames.
-    FAIRNESS_MAX_SERVICE_WINDOW_FRAMES = 2,
+    FAIRNESS_CAPACITY = 128,
+    -- At the public registration limit, ABI 11 can service every producer's
+    -- mandatory one-record quantum in one frame.
+    FAIRNESS_MAX_SERVICE_WINDOW_FRAMES = 1,
 
     DEFAULT_RADIUS = 12,
     MIN_RADIUS = 0.25,
@@ -81,10 +91,7 @@ local constants = {
     DEFAULT_EMIT_DURATION = 0.25,
     DEFAULT_EMIT_FADE_DURATION = 0.10,
 
-    -- F16: the core lane's image, the sampler source in the shader template.
     SURFACE_TEXTURE = "textures/beamfx/rope_fiber.dds",
-    -- Its DDS layout (tools/dds.py), checked before a lane that samples it
-    -- loads: uncompressed A8R8G8B8, 512 x 64, a complete chain of 10 levels.
     SURFACE_TEXTURE_WIDTH = 512,
     SURFACE_TEXTURE_HEIGHT = 64,
     SURFACE_TEXTURE_MIP_LEVELS = 10,
@@ -93,8 +100,6 @@ local constants = {
     MAX_SURFACE_REPEAT_LENGTH = 2048,
     DEFAULT_SURFACE_STRENGTH = 1,
     SURFACE_MATERIALS = { "rope" },
-    -- F17: a segment's optional shading (Rope Arrow #41, the F17 proposal's
-    -- section 3). Each field runs from 0 to 1.
     DEFAULT_SHADING_STRENGTH = 0.7,
     DEFAULT_HIGHLIGHT_WIDTH = 0.5,
     DEFAULT_SCENE_LIGHT = 1,
@@ -109,10 +114,10 @@ constants.protocolVersion = constants.PROTOCOL_VERSION
 constants.shaderAbi = constants.SHADER_ABI
 constants.shaderResource = constants.SHADER_RESOURCE
 constants.electricShaderResource = constants.ELECTRIC_SHADER_RESOURCE
+constants.tiledShaderResource = constants.TILED_SHADER_RESOURCE
 constants.producerApiShape = constants.PRODUCER_API_SHAPE
 
 constants.QUOTAS = {
-    maxPalettesPerLane = constants.PALETTE_CAPACITY,
     maxProducerIdLength = constants.MAX_PRODUCER_ID_LENGTH,
     maxProducerDisplayNameLength = constants.MAX_PRODUCER_DISPLAY_NAME_LENGTH,
     maxBeamIdLength = constants.MAX_BEAM_ID_LENGTH,

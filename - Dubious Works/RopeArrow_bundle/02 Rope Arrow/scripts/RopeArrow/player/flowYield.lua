@@ -48,6 +48,9 @@ return function(mountState, errors)
         take = take,
         reconcile = function() if holding() then take() else release() end end,
         onLoad = function() yielded = false end,
+        -- Resume at once, not at the end of the frame: a hand-off to FLOW's
+        -- Mantle needs FLOW back before it is asked.
+        resumeNow = release,
         isYielded = function() return yielded end,
     }
 end

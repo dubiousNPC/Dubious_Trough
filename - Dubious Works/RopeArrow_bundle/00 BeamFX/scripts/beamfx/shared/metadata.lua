@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 local styles = require("scripts.beamfx.shared.styles")

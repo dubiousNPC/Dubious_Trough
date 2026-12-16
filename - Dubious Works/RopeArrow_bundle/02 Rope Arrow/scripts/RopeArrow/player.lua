@@ -13,6 +13,7 @@ local self = require("openmw.self")
 local storage = require("openmw.storage")
 local types = require("openmw.types")
 local util = require("openmw.util")
+local vfs = require("openmw.vfs")
 
 local activeArea = require("scripts.RopeArrow.shared.activeArea")
 local configuration = require("scripts.RopeArrow.shared.configuration")
@@ -30,7 +31,12 @@ local ReactionObservation = require("scripts.RopeArrow.player.reactionObservatio
 local ClimbAnimation = require("scripts.RopeArrow.player.climbAnimation")
 local RopeLog = require("scripts.RopeArrow.shared.ropeLog")
 local anchorProvider = require("scripts.ArrowStick.anchorProvider")
-local verlet = require("scripts.beamfx.shared.verlet")
+-- The rope needs Verlet 1.11 (guides, routed points, link contacts). BeamFX
+-- alpha.15 moved it to verlet_advanced and left shared.verlet as the 1.2.0
+-- default solver; alpha.14 and older ship 1.11 as shared.verlet.
+local verlet = require(vfs.fileExists("scripts/beamfx/shared/verlet_advanced.lua")
+    and "scripts.beamfx.shared.verlet_advanced"
+    or "scripts.beamfx.shared.verlet")
 
 local STATIC_COLLISION_MASK = util.bitOr(
     util.bitOr(nearby.COLLISION_TYPE.World, nearby.COLLISION_TYPE.Door),

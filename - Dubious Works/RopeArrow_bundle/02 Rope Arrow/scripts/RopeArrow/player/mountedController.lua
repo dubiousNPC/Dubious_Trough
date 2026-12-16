@@ -1,6 +1,9 @@
 ---@omw-context player
 
 local Controller = {}
+-- Pure shared module, required at file scope: Controller.new is at Lua's
+-- 200-locals limit.
+local climbCore = require("scripts.RopeArrow.shared.climb_core")
 
 -- Rope accessors return borrowed read-only values. Consume them synchronously;
 -- retain only controller-owned attachment/authority data, never the rope state.
@@ -15,7 +18,6 @@ function Controller.new(dependencies)
     local self = require("openmw.self")
     local types = require("openmw.types")
     local climbing = require("scripts.RopeArrow.shared.climbing")
-    local climbCore = require("scripts.RopeArrow.shared.climb_core")
     local ClimbClearance = require("scripts.RopeArrow.shared.climbClearance")
     local MantleSearch = require("scripts.RopeArrow.shared.mantleSearch")
     local deployment = require("scripts.RopeArrow.shared.ropeDeployment")
@@ -1419,7 +1421,7 @@ function Controller.new(dependencies)
             or (mountState.attachment ~= nil and mountState.attachment.restored == true)
         local protected = restored or mantling
         local voluntary = reason == "activate" or reason == "jump" or reason == "top_dismount"
-            or reason == "mantle"
+            or reason == "mantle" or reason == "flow_mantle"
         mountState.lastDetachSnapshot.protected = protected
         mountState.lastDetachSnapshot.mantleState = mantling and mountState.mantle and mountState.mantle.state or nil
         print(detachLine(mountState.lastDetachSnapshot))
@@ -3305,6 +3307,65 @@ function Controller.new(dependencies)
 
     -- Sends the start (section 6) and enters phase "mantling": the player
     -- hovers with neutral controls until GLOBAL answers, and never moves first.
+    -- FLOW's Mantle (I.Flow v6) takes the climb off the rope when FLOW is
+    -- installed (owner, 2026-12-16: FLOW's is smoother and more dependable).
+    -- FLOW finds the lip itself, along the view (its hang's lip probe, then
+    -- its ground sensor), and checks the climb with its own destination test;
+    -- Rope Arrow only lets go and asks. Without FLOW v6, Rope Arrow's own
+    -- mantle below runs as before. Situations, offers and modes stay Rope
+    -- Arrow's: A (Up held into a blocked climb or the rope's top), B (hanging
+    -- still, facing a ledge), Prompt or Automatic.
+    local flowMantle = { note = nil }   -- one local: this function is at Lua's 200-local limit
+    function flowMantle.ready()
+        local flow = I.Flow
+        return flow ~= nil and (tonumber(flow.version) or 0) >= 6
+            and type(flow.findMantle) == "function" and type(flow.mantle) == "function"
+    end
+
+    function flowMantle.find(yaw)
+        local ok, plan, why = errors:attempt("player.flowFindMantle", I.Flow.findMantle, { yaw = yaw })
+        if not ok then return nil, "error" end
+        if plan == nil and why ~= flowMantle.note then
+            flowMantle.note = why
+            print("Rope Arrow: no FLOW mantle here: " .. tostring(why) .. ".")
+        end
+        return plan, why
+    end
+
+    function flowMantle.hand(plan, situation, trigger)
+        flowMantle.note = nil
+        local lip = plan.ledge
+        print(string.format("Rope Arrow: FLOW's mantle takes the climb (situation %s, trigger %s), lip at %.0f, %.0f, %.0f.",
+            situation, tostring(trigger), lip.x, lip.y, lip.z))
+        mountState.mantleOffer = nil
+        mountState.mantleStatus.offer = nil
+        bump("flowMantles")
+        detach("flow_mantle")
+        flowHold.resumeNow()
+        local ok, took, why = errors:attempt("player.flowMantle", I.Flow.mantle, { ledge = lip })
+        if not (ok and took) then
+            bump("flowMantleRefusals")
+            print("Rope Arrow: FLOW refused the mantle after the release: " .. tostring(why) .. ".")
+        end
+        return true
+    end
+
+    function flowMantle.offer(plan, situation, position, now, up_held, trigger)
+        local mode = choices.mantleMode
+        local silent = situation == "B" and mode == "automatic"
+        mountState.mantleOffer = { situation = situation, plan = plan, flow = true,
+            madeAt = discovery.copyPoint(position), madeTime = now, yaw = mountState.cameraProxy.viewYaw,
+            latchArmed = not up_held, nextCheckAt = now + constants.MANTLE_SEARCH_INTERVAL, mode = mode,
+            takeAt = silent and now + constants.MANTLE_AUTOMATIC_WAIT or nil }
+        mountState.mantleStatus.offer = situation
+        bump("mantleOffers")
+        print(string.format("Rope Arrow: FLOW mantle offered (situation %s, mode %s, trigger %s).",
+            situation, tostring(mode), tostring(trigger)))
+        if not silent then
+            require("openmw.ui").showMessage(situation == "A" and MANTLE_PROMPT_OVER or MANTLE_PROMPT_ONTO)
+        end
+    end
+
     local function startMantle(plan, now)
         if mountState.phase ~= "mounted" or mountState.pendingProgress ~= nil
             or mountState.pendingCorrection ~= nil
@@ -3429,6 +3490,13 @@ function Controller.new(dependencies)
             return false
         end
         mountState.nextMantleSearchAt = now + constants.MANTLE_SEARCH_INTERVAL
+        if flowMantle.ready() then
+            local flowPlan = flowMantle.find(mountState.cameraProxy.viewYaw)
+            if flowPlan == nil then return false end
+            if choices.mantleMode == "automatic" then return flowMantle.hand(flowPlan, "A", trigger) end
+            flowMantle.offer(flowPlan, "A", position, now, true, trigger)
+            return true
+        end
         local sample = observe.sample()
         if sample == nil then return false end
         local plan, refusal, diagnostics = searchMantle("A", mantleDirections("A", sample), position, now, trigger)
@@ -3455,6 +3523,11 @@ function Controller.new(dependencies)
             return
         end
         mountState.nextMantleSearchAt = now + constants.MANTLE_SEARCH_INTERVAL
+        if flowMantle.ready() then
+            local flowPlan = flowMantle.find(mountState.cameraProxy.viewYaw)
+            if flowPlan ~= nil then flowMantle.offer(flowPlan, "B", position, now, false, "still") end
+            return
+        end
         local direction = MantleSearch.cameraDirection(mountState.cameraProxy.viewYaw)
         if direction == nil then return end
         local plan = searchMantle("B", { { source = "camera", direction = direction } }, position, now, "still")
@@ -3517,6 +3590,12 @@ function Controller.new(dependencies)
         -- A fresh press, or Automatic's wait for a ledge beside the rope run
         -- out: the whole plan is checked again before anything moves.
         local waited = not pressed and offer.takeAt ~= nil and now >= offer.takeAt
+        if (pressed or waited) and offer.flow then
+            local flowPlan = flowMantle.ready() and flowMantle.find(offer.yaw) or nil
+            if flowPlan ~= nil then return flowMantle.hand(flowPlan, offer.situation, waited and "wait" or "press") end
+            lapseMantleOffer("refused", offer)
+            return true
+        end
         if pressed or waited then
             offer.latchArmed = false
             offer.takenAfterWait = waited
@@ -3528,7 +3607,12 @@ function Controller.new(dependencies)
         end
         if now >= offer.nextCheckAt then
             offer.nextCheckAt = now + constants.MANTLE_SEARCH_INTERVAL
-            local plan = recheckMantleOffer(offer, position, now)
+            local plan
+            if offer.flow then
+                plan = flowMantle.ready() and flowMantle.find(offer.yaw) or nil
+            else
+                plan = recheckMantleOffer(offer, position, now)
+            end
             if plan == nil then
                 lapseMantleOffer("geometry", offer)
                 return false
@@ -3608,6 +3692,26 @@ function Controller.new(dependencies)
                     return true
                 end
             end
+            -- Hanging still, nothing moved since a plan that settled (its
+            -- retract check ran and changed nothing, no adjustment, not
+            -- blocked): the planner would cast the same rays and give the same
+            -- answer every 0.15 s. Reuse it until the player, the grip on the
+            -- rope, the offset or the facing changes (2026-12-16: the climb's
+            -- detection was a considerable cost on slower machines).
+            local still = clearanceState.stillPlan
+            local still_target = target.targetPosition or target.position
+            local yaw_now = actorAngles()
+            local reuse = still ~= nil and movement == 0 and orbit_movement == 0
+                and not clearanceState.topExit and not mount.clearanceBlocked
+                and still.offset == mount.bodyOffset
+                and math.abs(still.arclength - target.arclength) <= 0.5
+                and discovery.distance(still.position, position) <= 0.5
+                and still_target ~= nil and discovery.distance(still.target, still_target) <= 0.5
+                and yaw_now ~= nil and math.abs(shortestAngle(yaw_now - still.yaw)) <= math.rad(2)
+            if not reuse then clearanceState.stillPlan = nil end
+            if reuse then
+                bump("climbClearancePlansReused")
+            else
             bump("climbClearancePlans")
             local queries,started=metric("mountWorldQueries"),clearanceClock()
             local policy={bodyOffset=mount.bodyOffset,confirmedBodyOffset=mount.confirmedBodyOffset,
@@ -3638,6 +3742,7 @@ function Controller.new(dependencies)
                             mount.clearanceBlocked=radius==nil
                             if not radius then clearanceState.stableSince=nil end
                         else plan.retractionBlocker=inward_plan.blocker end
+                        clearanceState.retractChecked=true
                     end
                 else clearanceState.stableSince=nil end
                 if radius and math.abs(radius-mount.bodyOffset)>constants.BODY_OFFSET_REACHED_TOLERANCE then
@@ -3654,6 +3759,18 @@ function Controller.new(dependencies)
                 end
             end
             recordClearanceDecision(reason,plan,target,position,movement,queries,started)
+            if radius ~= nil and mount.clearanceAdjustment == nil then
+                mount.nextClearanceCheckAt = now + constants.BODY_OFFSET_CHECK_INTERVAL_SETTLED
+            end
+            if movement == 0 and orbit_movement == 0 and radius ~= nil and mount.clearanceAdjustment == nil
+                and clearanceState.retractChecked and not clearanceState.topExit and still_target ~= nil
+                and yaw_now ~= nil
+            then
+                clearanceState.stillPlan = { offset = mount.bodyOffset, arclength = target.arclength,
+                    position = discovery.copyPoint(position), target = discovery.copyPoint(still_target), yaw = yaw_now }
+            end
+            clearanceState.retractChecked = nil
+            end
         end
         local adjustment=mount.clearanceAdjustment
         if adjustment then

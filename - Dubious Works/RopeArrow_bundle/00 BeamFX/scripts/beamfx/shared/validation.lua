@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | player | none
 
 local constants = require("scripts.beamfx.shared.constants")
 local space = require("scripts.beamfx.shared.space")
@@ -243,8 +243,7 @@ local function normalizeVector(value)
     local x = guardedComponent(value, "x", 1)
     local y = guardedComponent(value, "y", 2)
     local z = guardedComponent(value, "z", 3)
-    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number"
-        or not isFinite(x) or not isFinite(y) or not isFinite(z)
+    if not isFinite(x) or not isFinite(y) or not isFinite(z)
         or math.abs(x) > constants.MAX_ABS_COORDINATE
         or math.abs(y) > constants.MAX_ABS_COORDINATE
         or math.abs(z) > constants.MAX_ABS_COORDINATE
@@ -448,6 +447,55 @@ function validation.normalizeBeamId(value)
     return value
 end
 
+function validation.normalizePathPoints(value, expected_count)
+    local count, err = arrayLength(
+        value,
+        constants.MAX_INPUT_SEGMENTS + 1
+    )
+    if count == nil then
+        local quota = err == "segment_quota_exceeded"
+        return invalid(
+            quota and err or "invalid_spec",
+            "points",
+            quota and "segment_quota_exceeded" or "invalid_array",
+            quota
+                    and "Too many path points."
+                or "Expected a dense array of path points."
+        )
+    end
+    if count < 2 then
+        return invalid(
+            "invalid_spec",
+            "points",
+            "too_few_points",
+            "A path requires at least two points."
+        )
+    end
+    if expected_count ~= nil and count ~= expected_count then
+        return invalid(
+            "path_point_count_mismatch",
+            "points",
+            "point_count_mismatch",
+            "Replacement points must preserve the path point count."
+        )
+    end
+
+    local result = {}
+    for index = 1, count do
+        local point = normalizeVector(rawget(value, index))
+        if point == nil then
+            return invalid(
+                "invalid_spec",
+                "points[" .. index .. "]",
+                "invalid_vector",
+                "Expected a finite world-space 3D position."
+            )
+        end
+        result[index] = point
+    end
+    return result
+end
+
 function validation.normalizeReason(value, fallback)
     if value == nil then
         value = fallback
@@ -634,15 +682,20 @@ function validation.normalizeLongitudinal(value, segment_length)
         end
         local supplied_loop_length = rawget(value, "loopLength")
         local supplied_loop_delay = rawget(value, "loopDelay")
+        -- A non-looping travel must not specify loop timing. Zero is accepted
+        -- because it is exactly what this function returns for loop = false:
+        -- normalizing an already normalized value has to succeed, or a stored
+        -- segment could never be re-validated (replacePathPoints does that).
         if not loop
-            and (supplied_loop_length ~= nil or supplied_loop_delay ~= nil)
+            and (
+                (supplied_loop_length ~= nil and supplied_loop_length ~= 0)
+                or (supplied_loop_delay ~= nil and supplied_loop_delay ~= 0)
+            )
         then
             return nil, "invalid_spec"
         end
 
-        ---@type number?
         local loop_length = 0
-        ---@type number?
         local loop_delay = 0
         if loop then
             loop_length, err = normalizeFinite(
@@ -790,9 +843,6 @@ function validation.normalizeLongitudinal(value, segment_length)
     }
 end
 
--- A present surface becomes a fresh table, so a caller keeps no reference into
--- broker state. Ranges clamp like the other segment numbers; non-finite values,
--- unknown keys and unknown materials fail here.
 function validation.normalizeSurface(value)
     if type(value) ~= "table" then
         return invalid(
@@ -820,7 +870,7 @@ function validation.normalizeSurface(value)
             "invalid_spec",
             "surface.material",
             "unknown_material",
-            "Expected a BeamFX surface material: rope."
+            "Expected the rope material."
         )
     end
     local repeat_length, err = normalizeFinite(
@@ -859,9 +909,6 @@ function validation.normalizeSurface(value)
     }
 end
 
--- A present shading becomes a fresh table, as a surface does. Ranges clamp
--- like the other segment numbers; an empty table takes every default; non-finite
--- values and unknown keys fail here (F17, section 3).
 function validation.normalizeShading(value)
     if type(value) ~= "table" then
         return invalid(
@@ -896,9 +943,6 @@ function validation.normalizeShading(value)
     return result
 end
 
--- A surface (F16) and shading (F17) apply only to the opaque body of a solid,
--- constant-radius, non-emissive filament without spatial fades. Lifecycle
--- fades remain. subject names the field in the message.
 local function filamentBodyUnsupported(segment, subject)
     if segment.style ~= "filament" then
         return "requires_filament", subject .. " needs the filament style."
@@ -951,9 +995,9 @@ function validation.normalizeSegmentOptions(value)
             "fadeDuration must be a non-negative finite number."
         )
     end
-    if duration ~= nil and fade_duration ~= nil then
-        fade_duration = math.min(fade_duration, duration)
-    end
+    -- The fade is clamped later, against the duration each segment actually
+    -- ends up with. Clamping it here against the operation duration would
+    -- shorten the fade of a segment that overrides duration with a longer one.
     return {
         duration = duration,
         fadeDuration = fade_duration,
@@ -1471,22 +1515,16 @@ function validation.normalizeSegment(value, operation_options)
         plasmaNoise = plasma_noise,
         seed = seed,
         originGlow = origin_glow,
-        longitudinal = longitudinal,
         surface = surface,
         shading = shading,
+        longitudinal = longitudinal,
         duration = duration,
         fadeDuration = fade_duration,
     }
-    if surface ~= nil then
-        local reason, message = filamentBodyUnsupported(segment, "A surface")
+    if surface or shading then
+        local reason, message = filamentBodyUnsupported(segment, surface and "A surface" or "Shading")
         if reason ~= nil then
-            return invalid("invalid_spec", "surface", reason, message)
-        end
-    end
-    if shading ~= nil then
-        local reason, message = filamentBodyUnsupported(segment, "Shading")
-        if reason ~= nil then
-            return invalid("invalid_spec", "shading", reason, message)
+            return invalid("invalid_spec", surface and "surface" or "shading", reason, message)
         end
     end
     return segment

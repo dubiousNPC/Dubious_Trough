@@ -1,4 +1,4 @@
----@omw-context none
+---@omw-context global | player | none
 
 local presets = {}
 

@@ -3,41 +3,54 @@
 local camera = require("openmw.camera")
 local core = require("openmw.core")
 local self = require("openmw.self")
+local ui = require("openmw.ui")
 local util = require("openmw.util")
-local vfs = require("openmw.vfs")
 
 local constants = require("scripts.beamfx.shared.constants")
 local beam_styles = require("scripts.beamfx.shared.styles")
 local log = require("scripts.beamfx.shared.log").new("player.renderer")
 local protocol = require("scripts.beamfx.shared.protocol")
-local rope_image = require("scripts.beamfx.shared.rope_image")
 local space = require("scripts.beamfx.shared.space")
 local protocol_state = require("scripts.beamfx.player.protocol_state")
+local render_backend = require("scripts.beamfx.player.render_backend")
 local scheduler = require("scripts.beamfx.player.scheduler")
-local filament_joins = require("scripts.beamfx.player.filament_joins")
-local shading_planes = require("scripts.beamfx.shared.shading")
+
+local filament = require("scripts.beamfx.player.filament")
 
 local beam_renderer = {}
 
 local SHADER_NAME = constants.SHADER_RESOURCE
 local ELECTRIC_SHADER_NAME = constants.ELECTRIC_SHADER_RESOURCE
-local TEXTURE_INSET_NAME = constants.TEXTURE_INSET_RESOURCE
-local MAX_SHADER_SEGMENTS = beam_styles.SEGMENT_CAPACITY
+local TILED_SHADER_NAME = constants.TILED_SHADER_RESOURCE or "beamfx_tiled_v11"
+local MAX_SHADER_SEGMENTS = constants.SEGMENT_CAPACITY
+local LEGACY_SHADER_SEGMENTS = constants.LEGACY_SEGMENT_CAPACITY or 64
+local SEGMENTS_PER_PAGE = constants.SEGMENT_PAGE_CAPACITY or 64
+local TILED_PAGE_COUNT = constants.SEGMENT_PAGE_COUNT or 2
 local MAX_SHADER_PALETTES = beam_styles.PALETTE_CAPACITY
--- F16's three 16-vector planes (phase, span, strength) in the core lane.
-local SURFACE_VECTORS = 48
-local SURFACE_SCALARS = SURFACE_VECTORS * 4
--- F17's four 16-vector planes (a, bGain, p, sceneLight) in the core lane.
-local SHADING_VECTORS = 64
-local SHADING_SCALARS = SHADING_VECTORS * 4
+local PALETTES_PER_PAGE = constants.PALETTES_PER_PAGE or 16
+local TILED_PALETTE_CAPACITY = constants.TILED_PALETTE_CAPACITY or 32
 local SHADER_RETRY_SECONDS = 5
-local VIEWPORT_MARGIN = 0.20
+-- Shader ABI 11 uploads records in 16-record chunks. Stock OpenMW 0.51 charges
+-- roughly ten microseconds per uploaded vec4 and leaks the replaced values, so
+-- every array is re-sent only when its contents actually changed.
+local RECORDS_PER_CHUNK = constants.RECORD_CHUNK_SIZE or 16
+local CHUNKS_PER_PAGE = SEGMENTS_PER_PAGE / RECORDS_PER_CHUNK
+local TILED_CHUNK_COUNT = TILED_PAGE_COUNT * CHUNKS_PER_PAGE
+local ANCHOR_GRID = 1024
+local ANCHOR_REACH = 2048
+local UNUSED_RECORD_ENVELOPE = -1
+-- Enabling a technique makes OpenMW rebuild the post-processing chain, which
+-- hitches. Keep the idle technique enabled briefly so repeated casts reuse it;
+-- with both page counts at zero it is a single early-out pass.
+local SHADER_LINGER_SECONDS = 4
 local UINT8_MAX = 255
 local UINT10_MAX = 1023
 local UINT12_MAX = 4095
 local UINT16_MAX = 65535
 local FEATURE_DISTANCE_MIN = 0.01
 local FEATURE_DISTANCE_MAX = 1000000
+local SCREEN_BOUNDS_QUANTIZATION = 63
+local SCREEN_BOUNDS_BASE_MARGIN = 0.025
 local SCREEN_BOUNDS_NEAR_DISTANCE = 8
 -- Shader ABI 6 uses the compact dense-plasma scalar as cumulative path
 -- distance. Values below the public path-offset range are disabled sentinels.
@@ -52,12 +65,69 @@ local LONGITUDINAL_MODE_ID = {
     dash = 3,
 }
 local ZERO_VECTOR4 = util.vector4(0, 0, 0, 0)
+
+-- A uniform array with a numeric shadow copy. setSlot only allocates a vector
+-- and marks the array dirty when a value really changes; uploadSlotArray then
+-- skips arrays that are clean for the lane's current upload epoch.
+local function newSlotArray(name, size)
+    local numbers = {}
+    local vectors = {}
+    for index = 1, size * 4 do
+        numbers[index] = 0
+    end
+    for index = 1, size do
+        vectors[index] = ZERO_VECTOR4
+    end
+    return {
+        name = name,
+        size = size,
+        numbers = numbers,
+        vectors = vectors,
+        dirty = true,
+        epoch = -1,
+    }
+end
+
+local function setSlot(array, index, x, y, z, w)
+    local base = index * 4 - 3
+    local numbers = array.numbers
+    if numbers[base] ~= x
+        or numbers[base + 1] ~= y
+        or numbers[base + 2] ~= z
+        or numbers[base + 3] ~= w
+    then
+        numbers[base] = x
+        numbers[base + 1] = y
+        numbers[base + 2] = z
+        numbers[base + 3] = w
+        if x == 0 and y == 0 and z == 0 and w == 0 then
+            array.vectors[index] = ZERO_VECTOR4
+        else
+            array.vectors[index] = util.vector4(x, y, z, w)
+        end
+        array.dirty = true
+    end
+end
+
+local function uploadSlotArray(shader, array, epoch)
+    if not array.dirty and array.epoch == epoch then
+        return 0
+    end
+    shader:setVector4Array(array.name, array.vectors)
+    array.dirty = false
+    array.epoch = epoch
+    return 1
+end
+
 local VIEWPORT_CENTER = util.vector2(0.5, 0.5)
 local VIEWPORT_RIGHT = util.vector2(1, 0.5)
 local VIEWPORT_TOP = util.vector2(0.5, 0)
 
-local ok_postprocessing, loaded_postprocessing = pcall(require, "openmw.postprocessing")
----@type openmw.postprocessing?
+local ok_postprocessing, loaded_postprocessing = pcall(
+    require,
+    "openmw.postprocessing"
+)
+---@type openmw.postprocessing|nil
 local postprocessing = ok_postprocessing and loaded_postprocessing or nil
 
 local state = {
@@ -66,12 +136,18 @@ local state = {
         tombstoneLimit = constants.MAX_RENDERER_TOMBSTONES,
     }),
     scheduler = scheduler.new(),
+    fallbackScheduler = scheduler.new(),
     resyncHandler = nil,
     projection = {},
+    viewportWidth = nil,
+    viewportHeight = nil,
+    coverageLegacyPreferred = false,
     lanes = {
-        core = {
-            name = SHADER_NAME,
-            requiresSurfaceTexture = true,
+        tiled = {
+            name = TILED_SHADER_NAME,
+            backend = "tiled_v11",
+            uploadEpoch = 0,
+            sentScalars = {},
             shader = nil,
             shaderLoadFailed = false,
             shaderFailureLogged = false,
@@ -83,21 +159,25 @@ local state = {
             nextUploadRetryAt = 0,
             lastUploadedCount = 0,
             paletteSignature = nil,
-            -- A cache keyed by this lane's current shader: the 192 surface
-            -- scalars (writeSurfaceState's planes) of the last upload that
-            -- completed on it, or nil when none is known; OpenMW's technique
-            -- keeps an array's value until it is set again. Cleared with
-            -- paletteSignature on a load and a disable, and after a failed
-            -- upload or a fresh activation, so the next upload sends
-            -- bfxSegmentSurface again.
-            uploadedSurface = nil,
-            -- F17's bfxSegmentShading, under the same rules: its 256 scalars
-            -- (writeShadingState's planes), a record independent of
-            -- uploadedSurface, cleared and written with it.
-            uploadedShading = nil,
+        },
+        core = {
+            name = SHADER_NAME,
+            backend = "legacy_v6",
+            shader = nil,
+            shaderLoadFailed = false,
+            shaderFailureLogged = false,
+            uploadFailureLogged = false,
+            shaderRequested = false,
+            shaderRequestedAt = nil,
+            lastShaderEnableAttemptAt = nil,
+            nextShaderRetryAt = 0,
+            nextUploadRetryAt = 0,
+            lastUploadedCount = 0,
+            paletteSignature = nil,
         },
         electric = {
             name = ELECTRIC_SHADER_NAME,
+            backend = "legacy_v6",
             shader = nil,
             shaderLoadFailed = false,
             shaderFailureLogged = false,
@@ -113,40 +193,33 @@ local state = {
     },
     overflowLogged = false,
     paletteOverflowLogged = false,
-    -- Transient and player-owned: F16's image inset, a technique of its own
-    -- that loads on first use and is off on load. It renders nothing from
-    -- the beams, so only the shader fields of a lane are used.
-    textureInset = {
-        name = TEXTURE_INSET_NAME,
-        requiresSurfaceTexture = true,
-        shader = nil,
-        shaderLoadFailed = false,
-        shaderFailureLogged = false,
-        uploadFailureLogged = false,
-        shaderRequested = false,
-        shaderRequestedAt = nil,
-        lastShaderEnableAttemptAt = nil,
-        nextShaderRetryAt = 0,
-        nextUploadRetryAt = 0,
-        lastUploadedCount = 0,
-        paletteSignature = nil,
-    },
     diagnostics = {
         retainedBeams = 0,
         retainedSegments = 0,
         eligibleSegments = 0,
         renderedSegments = 0,
-        uploadedSegments = 0,
         culledBySpace = 0,
+        culledByViewport = 0,
+        culledDefinitelyBehind = 0,
         culledByCapacity = 0,
         culledByPalette = 0,
+        paletteBackfilledSegments = 0,
         paletteCount = 0,
-        corePaletteCount = 0,
-        electricPaletteCount = 0,
         paletteOverflow = false,
         uploadHealthy = true,
-        staleShaderDisables = 0,
-        staleShaderDisableFailures = 0,
+        backend = "none",
+        backendReason = "no_segments",
+        coverageRatio = 0,
+        tiledBackendAvailable = false,
+        tiledBackendActive = false,
+        fallbackActive = false,
+        page0Segments = 0,
+        page1Segments = 0,
+        page0Palettes = 0,
+        page1Palettes = 0,
+        estimatedScreenCoverage = 0,
+        estimatedTileReferences = 0,
+        fullScreenBoundSegments = 0,
     },
     uniforms = {
         starts = {},
@@ -161,22 +234,37 @@ local state = {
         featureScalars = {},
         plasmaFlowScalars = {},
         plasmaNoiseScalars = {},
-        electricRadii = {},
-        -- The core lane's surface upload: surfaceZero while no selected segment
-        -- has an active surface, otherwise surfaceVectors rebuilt per upload.
-        surface = nil,
-        surfaceZero = {},
-        surfaceVectors = {},
-        surfaceScalars = {},
-        -- The core lane's shading upload, built the same way.
-        shading = nil,
-        shadingZero = {},
-        shadingVectors = {},
-        shadingScalars = {},
+        electricBoundsScalars = {},
     },
+    tiledUniforms = {
+        chunks = {},
+        recordSlots = {},
+        paletteSlots = {},
+        occupied = {},
+        anchor = {},
+        filamentLight = newSlotArray("bfxFilamentLight", MAX_SHADER_SEGMENTS / 2),
+        paletteOuter = newSlotArray(
+            "bfxPaletteOuterCore",
+            TILED_PALETTE_CAPACITY
+        ),
+        paletteCore = newSlotArray(
+            "bfxPaletteCoreGeometry",
+            TILED_PALETTE_CAPACITY
+        ),
+        paletteBaseShape = newSlotArray(
+            "bfxPaletteBaseShape",
+            TILED_PALETTE_CAPACITY
+        ),
+        paletteLongitudinal = newSlotArray(
+            "bfxPaletteLongitudinal",
+            TILED_PALETTE_CAPACITY
+        ),
+    },
+    idleSince = nil,
+    selectionPressure = false,
 }
 
-for index = 1, MAX_SHADER_SEGMENTS do
+for index = 1, LEGACY_SHADER_SEGMENTS do
     state.uniforms.starts[index] = ZERO_VECTOR4
     state.uniforms.ends[index] = ZERO_VECTOR4
 end
@@ -189,28 +277,29 @@ for index = 1, MAX_SHADER_PALETTES do
     state.uniforms.paletteBaseShape[index] = ZERO_VECTOR4
     state.uniforms.paletteLongitudinal[index] = ZERO_VECTOR4
 end
-for index = 1, SURFACE_VECTORS do
-    state.uniforms.surfaceZero[index] = ZERO_VECTOR4
+
+for chunk_index = 1, TILED_CHUNK_COUNT do
+    local prefix = "bfxR" .. tostring(chunk_index - 1)
+    state.tiledUniforms.chunks[chunk_index] = {
+        starts = newSlotArray(prefix .. "Start", RECORDS_PER_CHUNK),
+        ends = newSlotArray(prefix .. "End", RECORDS_PER_CHUNK),
+        states = newSlotArray(prefix .. "State", RECORDS_PER_CHUNK),
+    }
 end
-state.uniforms.surface = state.uniforms.surfaceZero
-for index = 1, SHADING_VECTORS do
-    state.uniforms.shadingZero[index] = ZERO_VECTOR4
-end
-state.uniforms.shading = state.uniforms.shadingZero
 
 local function now()
-    local ok, value = pcall(core.getSimulationTime)
-    local current_time = ok and tonumber(value) or nil
-    if current_time ~= nil
-        and current_time == current_time
-        and current_time ~= math.huge
-        and current_time ~= -math.huge
+    local ok, raw_value = pcall(core.getSimulationTime)
+    local value = ok and tonumber(raw_value) or nil
+    if value ~= nil
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
     then
-        return current_time
+        return value
     end
     -- Lifecycle state is simulation-time based. If the engine clock is
     -- temporarily unavailable, fail closed instead of advancing on wall time.
-    return nil
+    return 0
 end
 
 local function currentSpaceKey()
@@ -285,9 +374,13 @@ local function vector3(value)
     local x = tonumber(value.x or value[1])
     local y = tonumber(value.y or value[2])
     local z = tonumber(value.z or value[3])
-    if x == nil or y == nil or z == nil
-        or not finiteNumber(x) or not finiteNumber(y) or not finiteNumber(z)
-        or math.abs(x) > constants.MAX_ABS_COORDINATE
+    if not finiteNumber(x) or not finiteNumber(y) or not finiteNumber(z) then
+        return nil
+    end
+    x = x or 0
+    y = y or 0
+    z = z or 0
+    if math.abs(x) > constants.MAX_ABS_COORDINATE
         or math.abs(y) > constants.MAX_ABS_COORDINATE
         or math.abs(z) > constants.MAX_ABS_COORDINATE
     then
@@ -296,53 +389,21 @@ local function vector3(value)
     return util.vector3(x, y, z)
 end
 
--- F16 R3.2: the span comes from the protocol's double-precision endpoints,
--- before util.vector3 rounds them to floats, so phases stay continuous across
--- joins far from the origin. Rebuilt with every accepted snapshot; never saved.
-local function surfaceState(segment)
-    local surface = segment.surface
-    if surface == nil then
-        return nil
-    end
-    local dx = segment.endPos.x - segment.startPos.x
-    local dy = segment.endPos.y - segment.startPos.y
-    local dz = segment.endPos.z - segment.startPos.z
-    local length = math.sqrt(dx * dx + dy * dy + dz * dz)
-    return {
-        material = surface.material,
-        repeatLength = surface.repeatLength,
-        strength = surface.strength,
-        phase = positiveModulo(segment.longitudinal.pathOffset / surface.repeatLength, 1),
-        span = length / surface.repeatLength,
-    }
-end
-
--- F17: the public values, for joins, and the core lane's planes, computed once
--- per accepted snapshot (K(p) needs a gamma function). Never saved.
-local function shadingState(segment)
-    local value = segment.shading
-    if value == nil then
-        return nil
-    end
-    local base, gain, exponent, scene_light = shading_planes.planes(value)
-    return {
-        shadingStrength = value.shadingStrength,
-        highlightWidth = value.highlightWidth,
-        sceneLight = scene_light,
-        base = base,
-        gain = gain,
-        exponent = exponent,
-    }
-end
-
 local function copyProtocolSegment(segment, beam, index)
     local start_pos = vector3(segment and segment.startPos)
     local end_pos = vector3(segment and segment.endPos)
     if start_pos == nil or end_pos == nil then
         return nil
     end
+    local surface
+    if segment.surface ~= nil then
+        surface = filament.surface(segment)
+        state.diagnostics.surfaceTextureAvailable = filament.textureAvailable()
+    end
     return {
         id = tostring(index),
+        surface = surface,
+        shading = filament.light(segment.shading),
         startPos = start_pos,
         endPos = end_pos,
         width = segment.startRadius,
@@ -378,8 +439,7 @@ local function copyProtocolSegment(segment, beam, index)
         plasmaNoise = segment.plasmaNoise,
         seed = segment.seed,
         longitudinal = segment.longitudinal,
-        surface = surfaceState(segment),
-        shading = shadingState(segment),
+        serial = segment.serial,
         animationStartedAt = beam.animationStartedAt,
         createdAt = segment.createdAt or beam.createdAt,
         fadeStartAt = segment.fadeStartAt,
@@ -400,33 +460,11 @@ local function postprocessingAvailable()
         and type(postprocessing.load) == "function"
 end
 
--- The reason the packaged image is not BeamFX's rope image, or nil. OpenMW's
--- file handle reports open and seek failures as nil plus a message and throws
--- only on a closed handle (apps/openmw/mwlua/vfsbindings.cpp), so the handle
--- opened here is always closed.
-local function surfaceTextureProblem()
-    local handle, open_error = vfs.open(constants.SURFACE_TEXTURE)
-    if handle == nil then
-        return tostring(open_error)
-    end
-    local header = handle:read(rope_image.HEADER_BYTES)
-    local size, seek_error = handle:seek("end")
-    handle:close()
-    if size == nil then
-        return tostring(seek_error)
-    end
-    local valid, reason = rope_image.validate(header, size)
-    if valid then
-        return nil
-    end
-    return reason
-end
-
 local function ensureShader(lane, current_time)
     if lane.shader ~= nil then
         return lane.shader
     end
-    if postprocessing == nil or type(postprocessing.load) ~= "function" then
+    if not postprocessingAvailable() then
         if not lane.shaderFailureLogged then
             lane.shaderFailureLogged = true
             log.warn("Beam shader unavailable: openmw.postprocessing is not available")
@@ -437,33 +475,11 @@ local function ensureShader(lane, current_time)
         return nil
     end
 
-    -- The core lane's and the inset's samplers need BeamFX's image. A missing
-    -- or corrupt file would bind OpenMW's warning image and draw the rope
-    -- untextured, so a broken package stops the lane loudly instead. This runs
-    -- only on a load attempt: once per lane load, then once per retry.
-    if lane.requiresSurfaceTexture then
-        local problem = nil
-        if not vfs.fileExists(constants.SURFACE_TEXTURE) then
-            problem = string.format("the BeamFX package lacks %s", constants.SURFACE_TEXTURE)
-        else
-            local reason = surfaceTextureProblem()
-            if reason ~= nil then
-                problem = string.format("%s is not BeamFX's rope image (%s)",
-                    constants.SURFACE_TEXTURE, reason)
-            end
-        end
-        if problem ~= nil then
-            lane.shaderLoadFailed = true
-            lane.nextShaderRetryAt = current_time + SHADER_RETRY_SECONDS
-            if not lane.shaderFailureLogged then
-                lane.shaderFailureLogged = true
-                log.error(string.format("Beam shader not loaded name=%s: %s", lane.name, problem))
-            end
-            return nil
-        end
+    local shader_loader = postprocessing and postprocessing.load or nil
+    if type(shader_loader) ~= "function" then
+        return nil
     end
-
-    local ok, shader_or_err = pcall(postprocessing.load, lane.name)
+    local ok, shader_or_err = pcall(shader_loader, lane.name)
     if not ok or shader_or_err == nil then
         lane.shaderLoadFailed = true
         lane.nextShaderRetryAt = current_time + SHADER_RETRY_SECONDS
@@ -478,17 +494,13 @@ local function ensureShader(lane, current_time)
     lane.shaderLoadFailed = false
     lane.shaderFailureLogged = false
     lane.paletteSignature = nil
-    lane.uploadedSurface = nil
-    lane.uploadedShading = nil
-    if lane == state.textureInset then
-        log.info(string.format("Beam shader loaded name=%s", lane.name))
-        return lane.shader
-    end
     log.info(string.format(
         "Beam shader loaded name=%s capacity=%d palettes=%d",
         lane.name,
-        MAX_SHADER_SEGMENTS,
-        MAX_SHADER_PALETTES
+        lane.backend == "tiled_v11" and MAX_SHADER_SEGMENTS
+            or LEGACY_SHADER_SEGMENTS,
+        lane.backend == "tiled_v11" and TILED_PALETTE_CAPACITY
+            or MAX_SHADER_PALETTES
     ))
     return lane.shader
 end
@@ -497,28 +509,23 @@ local function requestShaderEnable(lane, current_time)
     local shader = lane.shader
     if shaderEnabled(lane) then
         lane.shaderRequested = true
-        lane.shaderFailureLogged = false
         return true
     end
-    local requested_this_frame = false
     if lane.lastShaderEnableAttemptAt == nil
         or current_time - lane.lastShaderEnableAttemptAt
             >= SHADER_RETRY_SECONDS
     then
         local ok, err = pcall(function() shader:enable() end)
+        -- Uniform sets made while postprocessing was off were dropped by the
+        -- engine, so every enable attempt starts a fresh upload epoch.
+        lane.uploadEpoch = (lane.uploadEpoch or 0) + 1
         if ok and lane.shaderRequestedAt == nil then
             lane.shaderRequestedAt = current_time
         end
         lane.shaderRequested = ok
-        requested_this_frame = ok
         lane.lastShaderEnableAttemptAt = current_time
         if ok then
             lane.shaderFailureLogged = false
-            -- A fresh activation can follow a post-processing off/on cycle:
-            -- OpenMW drops setters while it is off (PostProcessor::setUniform)
-            -- and drops Lua-enabled techniques when it comes back (loadChain).
-            lane.uploadedSurface = nil
-            lane.uploadedShading = nil
         elseif not lane.shaderFailureLogged then
             lane.shaderFailureLogged = true
             log.warn(string.format(
@@ -539,11 +546,7 @@ local function requestShaderEnable(lane, current_time)
             lane.name
         ))
     end
-    -- Stage uniforms once per request for OpenMW's deferred activation.
-    -- Until isEnabled confirms compilation, avoid rebuilding/uploading the
-    -- same unavailable lane every frame. Confirmation is still polled so a
-    -- delayed activation resumes immediately, without waiting for the retry.
-    return requested_this_frame
+    return lane.shaderRequested
 end
 
 local function disableShader(lane, preserve_upload_failure)
@@ -551,20 +554,26 @@ local function disableShader(lane, preserve_upload_failure)
         return
     end
     pcall(function()
-        lane.shader:setInt("bfxSegmentCount", 0)
+        if lane.backend == "tiled_v11" then
+            lane.shader:setInt("bfxPage0SegmentCount", 0)
+            lane.shader:setInt("bfxPage1SegmentCount", 0)
+        else
+            lane.shader:setInt("bfxSegmentCount", 0)
+        end
     end)
     -- A failed zero-count upload must not prevent the independent disable
     -- attempt; either operation can fail on a broken postprocessor.
     pcall(function()
         lane.shader:disable()
     end)
+    -- Whatever was uploaded can no longer be trusted once the technique has
+    -- left the chain; a new epoch makes the next enable re-send everything.
+    lane.uploadEpoch = (lane.uploadEpoch or 0) + 1
     lane.shaderRequested = false
     lane.shaderRequestedAt = nil
     lane.lastShaderEnableAttemptAt = nil
     lane.lastUploadedCount = 0
     lane.paletteSignature = nil
-    lane.uploadedSurface = nil
-    lane.uploadedShading = nil
     if preserve_upload_failure ~= true then
         lane.uploadFailureLogged = false
         lane.nextUploadRetryAt = 0
@@ -578,75 +587,26 @@ local function laneActive(lane)
 end
 
 local function disableAllShaders(preserve_upload_failure)
+    disableShader(state.lanes.tiled, preserve_upload_failure)
     disableShader(state.lanes.core, preserve_upload_failure)
     disableShader(state.lanes.electric, preserve_upload_failure)
     state.diagnostics.renderedSegments = 0
-    state.diagnostics.uploadedSegments = 0
-    state.diagnostics.corePaletteCount = 0
-    state.diagnostics.electricPaletteCount = 0
     state.diagnostics.culledByPalette = 0
     state.diagnostics.paletteCount = 0
     state.diagnostics.paletteOverflow = false
-end
-
-local FRAMEWORK_SHADER_NAMES = {
-    [SHADER_NAME] = true,
-    [ELECTRIC_SHADER_NAME] = true,
-    -- ABI 6 instances can survive reloadlua during an in-place upgrade.
-    beamfx_core_v6 = true,
-    beamfx_electric_v6 = true,
-    beamfx_core_v7 = true,
-    beamfx_electric_v7 = true,
-    beamfx_core_v8 = true,
-    beamfx_electric_v8 = true,
-    beamfx_core_v9 = true,
-    beamfx_electric_v9 = true,
-    beamfx_texture_inset_v9 = true,
-    -- The inset declares no bfxSegmentCount; OpenMW ignores a scalar setter
-    -- for an undeclared uniform (PostProcessor::setUniform).
-    [TEXTURE_INSET_NAME] = true,
-}
-
-local function disableStaleFrameworkShaders()
-    if postprocessing == nil
-        or type(postprocessing.getChain) ~= "function"
-    then
-        return true
-    end
-    local chain_ok, chain = pcall(postprocessing.getChain)
-    if not chain_ok or chain == nil then
-        state.diagnostics.staleShaderDisableFailures =
-            state.diagnostics.staleShaderDisableFailures + 1
-        return false
-    end
-    local iterated = pcall(function()
-        for _, shader in ipairs(chain) do
-            local name_ok, name = pcall(function()
-                return shader.name
-            end)
-            if name_ok and FRAMEWORK_SHADER_NAMES[name] then
-                pcall(function()
-                    shader:setInt("bfxSegmentCount", 0)
-                end)
-                local disabled = pcall(function()
-                    shader:disable()
-                end)
-                if disabled then
-                    state.diagnostics.staleShaderDisables =
-                        state.diagnostics.staleShaderDisables + 1
-                else
-                    state.diagnostics.staleShaderDisableFailures =
-                        state.diagnostics.staleShaderDisableFailures + 1
-                end
-            end
-        end
-    end)
-    if not iterated then
-        state.diagnostics.staleShaderDisableFailures =
-            state.diagnostics.staleShaderDisableFailures + 1
-        return false
-    end
-    return true
+    state.diagnostics.backend = "none"
+    state.diagnostics.backendReason = "no_segments"
+    state.diagnostics.coverageRatio = 0
+    state.diagnostics.tiledBackendActive = false
+    state.diagnostics.fallbackActive = false
+    state.diagnostics.page0Segments = 0
+    state.diagnostics.page1Segments = 0
+    state.diagnostics.page0Palettes = 0
+    state.diagnostics.page1Palettes = 0
+    state.diagnostics.estimatedScreenCoverage = 0
+    state.diagnostics.estimatedTileReferences = 0
+    state.diagnostics.fullScreenBoundSegments = 0
+    state.coverageLegacyPreferred = false
 end
 
 local function timelineOpacity(fade_start_at, expires_at, current_time)
@@ -763,6 +723,64 @@ local function cameraProjectionContext(camera_pos)
     up_y = up_y / vertical_scale
     up_z = up_z / vertical_scale
 
+    local calibration_uncertain = true
+    local world_to_viewport = camera.worldToViewportVector
+    local viewport_width = state.viewportWidth
+    local viewport_height = state.viewportHeight
+    if type(world_to_viewport) == "function"
+        and finiteNumber(viewport_width)
+        and viewport_width > 0
+        and finiteNumber(viewport_height)
+        and viewport_height > 0
+    then
+        local function calibrationSample(x, y, z)
+            local ok, screen_x, screen_y = pcall(function()
+                local screen = world_to_viewport(util.vector3(
+                    camera_pos.x + x * 1024,
+                    camera_pos.y + y * 1024,
+                    camera_pos.z + z * 1024
+                ))
+                if screen == nil then
+                    return nil, nil
+                end
+                return tonumber(screen.x), tonumber(screen.y)
+            end)
+            if not ok
+                or not finiteNumber(screen_x)
+                or not finiteNumber(screen_y)
+            then
+                return nil, nil
+            end
+            return screen_x / viewport_width,
+                1 - screen_y / viewport_height
+        end
+        local center_x, center_y = calibrationSample(
+            forward_x,
+            forward_y,
+            forward_z
+        )
+        local right_x_screen, right_y_screen = calibrationSample(
+            right_ray_x,
+            right_ray_y,
+            right_ray_z
+        )
+        local top_x_screen, top_y_screen = calibrationSample(
+            top_ray_x,
+            top_ray_y,
+            top_ray_z
+        )
+        calibration_uncertain = render_backend.projectionCalibrationUncertain({
+            centerX = center_x,
+            centerY = center_y,
+            rightX = right_x_screen,
+            rightY = right_y_screen,
+            topX = top_x_screen,
+            topY = top_y_screen,
+            toleranceX = 2 / viewport_width,
+            toleranceY = 2 / viewport_height,
+        })
+    end
+
     local projection = state.projection
     projection.cameraX = camera_pos.x
     projection.cameraY = camera_pos.y
@@ -778,6 +796,30 @@ local function cameraProjectionContext(camera_pos)
     projection.upZ = up_z
     projection.horizontalScale = horizontal_scale
     projection.verticalScale = vertical_scale
+    -- Stock OpenMW 0.51's viewportToWorldVector reconstructs only FOV/aspect;
+    -- it does not include the separately exposed projection offset. Default
+    -- offsets are zero. Any shifted, missing, or unreadable value therefore
+    -- disables hard viewport rejection for this frame so culling stays safe.
+    local offset_getter = camera.getProjectionOffset
+    local offset_ok, offset_x, offset_y = false, nil, nil
+    if type(offset_getter) == "function" then
+        offset_ok, offset_x, offset_y = pcall(function()
+            local offset = offset_getter()
+            if offset == nil then
+                return nil, nil
+            end
+            return tonumber(offset.x), tonumber(offset.y)
+        end)
+    end
+    local offsets_finite = offset_ok
+        and finiteNumber(offset_x)
+        and finiteNumber(offset_y)
+    local normalized_offset_x = tonumber(offset_x) or 0
+    local normalized_offset_y = tonumber(offset_y) or 0
+    projection.projectionUncertain = calibration_uncertain
+        or not offsets_finite
+        or math.abs(normalized_offset_x) > 0.000001
+        or math.abs(normalized_offset_y) > 0.000001
     return projection
 end
 
@@ -810,55 +852,161 @@ local function projectPosition(position, projection)
     return x, y, depth
 end
 
-local function insideViewport(x, y)
-    return x >= -VIEWPORT_MARGIN
-        and x <= 1 + VIEWPORT_MARGIN
-        and y >= -VIEWPORT_MARGIN
-        and y <= 1 + VIEWPORT_MARGIN
+local function projectPackedSegment(packed, projection)
+    if packed.screenProjectionReady == true then
+        return packed.screenStartX,
+            packed.screenStartY,
+            packed.screenStartDepth,
+            packed.screenEndX,
+            packed.screenEndY,
+            packed.screenEndDepth
+    end
+    local segment = packed.segment
+    local start_x, start_y, start_depth = projectPosition(
+        segment.startPos,
+        projection
+    )
+    local end_x, end_y, end_depth = projectPosition(
+        segment.endPos,
+        projection
+    )
+    packed.screenProjectionReady = true
+    packed.screenStartX = start_x
+    packed.screenStartY = start_y
+    packed.screenStartDepth = start_depth
+    packed.screenEndX = end_x
+    packed.screenEndY = end_y
+    packed.screenEndDepth = end_depth
+    return start_x, start_y, start_depth, end_x, end_y, end_depth
 end
 
-local function segmentViewportPriority(segment, projection)
-    if projection == nil then
-        return 1
-    end
-    local start_x, start_y, start_depth = projectPosition(segment.startPos, projection)
-    local end_x, end_y, end_depth = projectPosition(segment.endPos, projection)
-    if start_depth ~= nil
-        and end_depth ~= nil
-        and start_depth <= 0
-        and end_depth <= 0
+local function refreshViewportDimensions()
+    local ok, size = pcall(ui.screenSize)
+    local width = ok and size and tonumber(size.x) or nil
+    local height = ok and size and tonumber(size.y) or nil
+    if not finiteNumber(width) or width <= 0
+        or not finiteNumber(height) or height <= 0
     then
-        return 1
+        state.viewportWidth = nil
+        state.viewportHeight = nil
+        return false
     end
-    if start_depth ~= nil
-        and end_depth ~= nil
-        and (
-            start_depth <= SCREEN_BOUNDS_NEAR_DISTANCE
-            or end_depth <= SCREEN_BOUNDS_NEAR_DISTANCE
+    state.viewportWidth = width
+    state.viewportHeight = height
+    return true
+end
+
+local function fullScreenBounds()
+    return 0, 0, 1, 1
+end
+
+local function segmentVisualEnvelope(segment)
+    local maximum_radius = math.max(
+        0,
+        tonumber(segment.startRadius) or tonumber(segment.width) or 0,
+        tonumber(segment.endRadius) or tonumber(segment.startRadius) or 0
+    )
+    local style = segment.style
+    if style == "electric" then
+        return maximum_radius
+            + math.max(0, tonumber(segment.styleScale) or 0) * 1.25
+    elseif style == "plasma" then
+        local emitter_radius = (tonumber(segment.seed) or 0) % 16 == 0
+            and 20
+            or 0
+        return math.max(maximum_radius * 1.45, emitter_radius)
+    elseif style == "filament" then
+        -- The derivative corridor is at most one world unit when no explicit
+        -- pixel floor is requested. The fixed screen margin below covers the
+        -- public 32-pixel floor at ordinary viewport sizes.
+        return maximum_radius + 1
+    end
+    return maximum_radius
+end
+
+local function cacheScreenBounds(
+    packed,
+    minimum_x,
+    minimum_y,
+    maximum_x,
+    maximum_y,
+    uncertain
+)
+    packed.screenMinimumX = minimum_x
+    packed.screenMinimumY = minimum_y
+    packed.screenMaximumX = maximum_x
+    packed.screenMaximumY = maximum_y
+    packed.screenBoundsUncertain = uncertain == true
+    packed.screenCoverage = math.max(0, maximum_x - minimum_x)
+        * math.max(0, maximum_y - minimum_y)
+end
+
+-- Returns "visible", "offscreen", or "behind". Only mathematically certain
+-- exclusions are rejected. Missing projection data, near-plane crossings, and
+-- volumes which could reach across the eye plane deliberately fail open.
+local function classifyScreenBounds(packed, projection)
+    local start_x, start_y, start_depth, end_x, end_y, end_depth =
+        projectPackedSegment(packed, projection)
+    local segment = packed.segment
+    local result = render_backend.classifyBounds({
+        startX = start_x,
+        startY = start_y,
+        startDepth = start_depth,
+        endX = end_x,
+        endY = end_y,
+        endDepth = end_depth,
+        horizontalScale = projection and projection.horizontalScale or nil,
+        verticalScale = projection and projection.verticalScale or nil,
+        worldMargin = segmentVisualEnvelope(segment),
+        minPixelWidth = segment.minPixelWidth,
+        viewportWidth = state.viewportWidth,
+        viewportHeight = state.viewportHeight,
+        nearGuard = SCREEN_BOUNDS_NEAR_DISTANCE,
+        baseMargin = SCREEN_BOUNDS_BASE_MARGIN,
+        antialiasPixels = 2,
+        projectionUncertain = projection
+            and projection.projectionUncertain == true,
+    })
+    if result.status == "visible" then
+        cacheScreenBounds(
+            packed,
+            result.minimumX,
+            result.minimumY,
+            result.maximumX,
+            result.maximumY,
+            result.uncertain
         )
-    then
-        return 0
     end
-    if start_x == nil or end_x == nil then
-        return 1
-    end
+    return result.status
+end
 
-    if insideViewport(start_x, start_y)
-        or insideViewport(end_x, end_y)
-    then
-        return 0
+local function packedScreenBounds(packed)
+    if packed.screenMinimumX == nil then
+        return fullScreenBounds()
     end
+    return packed.screenMinimumX,
+        packed.screenMinimumY,
+        packed.screenMaximumX,
+        packed.screenMaximumY
+end
 
-    local minimum = -VIEWPORT_MARGIN
-    local maximum = 1 + VIEWPORT_MARGIN
-    if (start_x < minimum and end_x < minimum)
-        or (start_x > maximum and end_x > maximum)
-        or (start_y < minimum and end_y < minimum)
-        or (start_y > maximum and end_y > maximum)
-    then
-        return 1
-    end
-    return 0
+local function packScreenBounds(minimum_x, minimum_y, maximum_x, maximum_y)
+    local minimum_x_q = math.floor(
+        clamp(minimum_x, 0, 1) * SCREEN_BOUNDS_QUANTIZATION
+    )
+    local minimum_y_q = math.floor(
+        clamp(minimum_y, 0, 1) * SCREEN_BOUNDS_QUANTIZATION
+    )
+    local maximum_x_q = math.ceil(
+        clamp(maximum_x, 0, 1) * SCREEN_BOUNDS_QUANTIZATION
+    )
+    local maximum_y_q = math.ceil(
+        clamp(maximum_y, 0, 1) * SCREEN_BOUNDS_QUANTIZATION
+    )
+    return minimum_x_q
+        + minimum_y_q * 64
+        + maximum_x_q * 4096
+        + maximum_y_q * 262144
 end
 
 local function distanceSquaredToSegment(point, start_pos, end_pos)
@@ -905,13 +1053,40 @@ local function retainedStateCounts()
     return beam_count, segment_count
 end
 
+-- Nearest-first ordering decides which records keep exact palettes and page
+-- space when capacity or palettes run out.
+local function compareByDistance(left, right)
+    if left.viewportPriority ~= right.viewportPriority then
+        return left.viewportPriority < right.viewportPriority
+    end
+    if left.distanceSquared ~= right.distanceSquared then
+        return left.distanceSquared < right.distanceSquared
+    end
+    if left.beamId ~= right.beamId then
+        return left.beamId < right.beamId
+    end
+    return left.order < right.order
+end
+
+-- With nothing left out, an order that does not depend on the camera keeps page
+-- and palette assignment identical from frame to frame, so nothing re-uploads.
+local function compareStable(left, right)
+    if left.viewportPriority ~= right.viewportPriority then
+        return left.viewportPriority < right.viewportPriority
+    end
+    if left.beamId ~= right.beamId then
+        return left.beamId < right.beamId
+    end
+    return left.order < right.order
+end
+
 local function collectSegments(camera_pos, current_time, current_space_key)
     local packed = {}
-    local admission, projection, spare
-    local eligible_count = 0
     local expired_beams = {}
     local active_count = 0
     local culled_by_space = 0
+    local culled_by_viewport = 0
+    local culled_definitely_behind = 0
     if current_space_key == nil then
         local retained_beams, retained_segments = retainedStateCounts()
         culled_by_space = retained_segments
@@ -920,10 +1095,14 @@ local function collectSegments(camera_pos, current_time, current_space_key)
         state.diagnostics.eligibleSegments = 0
         state.diagnostics.renderedSegments = 0
         state.diagnostics.culledBySpace = culled_by_space
+        state.diagnostics.culledByViewport = 0
+        state.diagnostics.culledDefinitelyBehind = 0
         state.diagnostics.culledByCapacity = 0
         state.diagnostics.culledByPalette = 0
         return packed, active_count
     end
+    refreshViewportDimensions()
+    local projection = cameraProjectionContext(camera_pos)
     for id, beam in pairs(state.beams) do
         if beam.expiresAt ~= nil and current_time >= beam.expiresAt then
             expired_beams[#expired_beams + 1] = id
@@ -934,81 +1113,56 @@ local function collectSegments(camera_pos, current_time, current_space_key)
                 culled_by_space + #(beam.segments or {})
         else
             local segments = beam.segments or {}
-            local index = 1
-            while index <= #segments do
-                local segment = segments[index]
-                if segment.expiresAt ~= nil and current_time >= segment.expiresAt then
-                    table.remove(segments, index)
-                else
-                    active_count = active_count + 1
-                    local lifecycle = segmentLifecycle(
-                        segment,
-                        beam,
-                        current_time
+            render_backend.compactExpired(segments, current_time)
+            for index, segment in ipairs(segments) do
+                active_count = active_count + 1
+                local lifecycle = segmentLifecycle(
+                    segment,
+                    beam,
+                    current_time
+                )
+                local opacity = clamp(segment.opacity or 1, 0, 1)
+                    * lifecycle
+                local base_opacity = clamp(segment.baseOpacity or 0, 0, 1)
+                if lifecycle > 0 and (opacity > 0 or base_opacity > 0) then
+                    local candidate = {
+                        segment = segment,
+                        opacity = opacity,
+                        lifecycle = lifecycle,
+                        viewportPriority = 0,
+                        distanceSquared = distanceSquaredToSegment(
+                            camera_pos,
+                            segment.startPos,
+                            segment.endPos
+                        ),
+                        beamId = beam.sortKey or tostring(id),
+                        producerKey = beam.producerKey,
+                        priority = beam.priority or "normal",
+                        freshness = tonumber(segment.createdAt)
+                            or tonumber(beam.createdAt)
+                            or 0,
+                        compositeKey = beam.compositeRenderKey
+                            or beam.sortKey
+                            or tostring(id),
+                        order = index,
+                        -- A segment keeps its serial while others before
+                        -- it expire or are evicted, so keying the shader
+                        -- slot on it leaves that slot's data untouched.
+                        -- Segments without one fall back to position.
+                        slotId = segment.serial or -index,
+                    }
+                    local visibility = classifyScreenBounds(
+                        candidate,
+                        projection
                     )
-                    local opacity = clamp(segment.opacity or 1, 0, 1)
-                        * lifecycle
-                    local base_opacity = clamp(segment.baseOpacity or 0, 0, 1)
-                    if lifecycle > 0 and (opacity > 0 or base_opacity > 0) then
-                        eligible_count = eligible_count + 1
-                        if eligible_count == MAX_SHADER_SEGMENTS + 1 then
-                            projection = cameraProjectionContext(camera_pos)
-                            admission = scheduler.newAdmission()
-                            for _, candidate in ipairs(packed) do
-                                candidate.viewportPriority = segmentViewportPriority(
-                                    candidate.segment, projection
-                                )
-                                scheduler.offer(admission, candidate)
-                            end
-                        end
-                        -- Only rejected/displaced records are overwritten. All
-                        -- records and groups die with this frame; selected records
-                        -- remain owned through palette admission and upload.
-                        local candidate = spare or {
-                            segment = segment,
-                            opacity = opacity,
-                            lifecycle = lifecycle,
-                            viewportPriority = 0,
-                            distanceSquared = distanceSquaredToSegment(
-                                camera_pos,
-                                segment.startPos,
-                                segment.endPos
-                            ),
-                            beamId = beam.sortKey or tostring(id),
-                            producerKey = beam.producerKey,
-                            priority = beam.priority or "normal",
-                            freshness = tonumber(segment.createdAt)
-                                or tonumber(beam.createdAt)
-                                or 0,
-                            compositeKey = beam.compositeRenderKey
-                                or beam.sortKey
-                                or tostring(id),
-                            order = index,
-                        }
-                        if spare ~= nil then
-                            candidate.segment = segment
-                            candidate.opacity = opacity
-                            candidate.lifecycle = lifecycle
-                            candidate.distanceSquared = distanceSquaredToSegment(
-                                camera_pos, segment.startPos, segment.endPos
-                            )
-                            candidate.beamId = beam.sortKey or tostring(id)
-                            candidate.producerKey = beam.producerKey
-                            candidate.priority = beam.priority or "normal"
-                            candidate.freshness = tonumber(segment.createdAt)
-                                or tonumber(beam.createdAt) or 0
-                            candidate.compositeKey = beam.compositeRenderKey
-                                or beam.sortKey or tostring(id)
-                            candidate.order = index
-                        end
-                        if admission ~= nil then
-                            candidate.viewportPriority = segmentViewportPriority(segment, projection)
-                            spare = scheduler.offer(admission, candidate)
-                        else
-                            packed[#packed + 1] = candidate
-                        end
+                    if visibility == "visible" then
+                        packed[#packed + 1] = candidate
+                    elseif visibility == "behind" then
+                        culled_definitely_behind =
+                            culled_definitely_behind + 1
+                    else
+                        culled_by_viewport = culled_by_viewport + 1
                     end
-                    index = index + 1
                 end
             end
             if #segments == 0 then
@@ -1020,35 +1174,26 @@ local function collectSegments(camera_pos, current_time, current_space_key)
         state.beams[id] = nil
     end
 
-    local selected, schedule_stats
-    if admission ~= nil then
-        selected, schedule_stats = scheduler.selectAdmission(
-            admission, MAX_SHADER_SEGMENTS, state.scheduler
-        )
-    else
-        selected, schedule_stats = scheduler.select(packed, MAX_SHADER_SEGMENTS, state.scheduler)
-    end
-    table.sort(selected, function(left, right)
-        if left.viewportPriority ~= right.viewportPriority then
-            return left.viewportPriority < right.viewportPriority
-        end
-        if left.distanceSquared ~= right.distanceSquared then
-            return left.distanceSquared < right.distanceSquared
-        end
-        if left.beamId ~= right.beamId then
-            return left.beamId < right.beamId
-        end
-        return left.order < right.order
-    end)
+    local selected, schedule_stats, remaining = scheduler.select(
+        packed,
+        MAX_SHADER_SEGMENTS,
+        state.scheduler
+    )
+    table.sort(
+        selected,
+        state.selectionPressure and compareByDistance or compareStable
+    )
     local retained_beams, retained_segments = retainedStateCounts()
     state.diagnostics.retainedBeams = retained_beams
     state.diagnostics.retainedSegments = retained_segments
-    state.diagnostics.eligibleSegments = eligible_count
+    state.diagnostics.eligibleSegments = #packed
     state.diagnostics.renderedSegments = #selected
     state.diagnostics.culledBySpace = culled_by_space
+    state.diagnostics.culledByViewport = culled_by_viewport
+    state.diagnostics.culledDefinitelyBehind = culled_definitely_behind
     state.diagnostics.culledByCapacity =
-        math.max(0, eligible_count - #selected)
-    return selected, active_count, schedule_stats, projection
+        math.max(0, #packed - #selected)
+    return selected, active_count, schedule_stats, projection, remaining
 end
 
 local function quantized(value, scale)
@@ -1307,7 +1452,11 @@ local function nearestPaletteIndex(entry, palettes)
     return best_index
 end
 
-local function buildPalettes(segments, count)
+local function buildPalettes(segments, count, requested_capacity)
+    local palette_capacity = math.max(
+        0,
+        math.floor(tonumber(requested_capacity) or MAX_SHADER_PALETTES)
+    )
     local palettes = {}
     local by_key = {}
     local by_class = {}
@@ -1318,7 +1467,7 @@ local function buildPalettes(segments, count)
         if existing ~= nil then
             return existing
         end
-        if #palettes >= MAX_SHADER_PALETTES then
+        if #palettes >= palette_capacity then
             return nil
         end
         local palette_index = #palettes + 1
@@ -1493,7 +1642,7 @@ local function longitudinalPhase(segment, current_time)
     return math.floor(phase_distance / period * UINT16_MAX + 0.5)
 end
 
-local function writeSegmentState(segments, count, current_time, electric_lane, join_codes)
+local function writeSegmentState(segments, count, current_time, electric_lane)
     local packed_values = state.uniforms.featureScalars
     local plasma_flow_speeds = state.uniforms.plasmaFlowScalars
     local plasma_noise_state = state.uniforms.plasmaNoiseScalars
@@ -1519,16 +1668,12 @@ local function writeSegmentState(segments, count, current_time, electric_lane, j
             else
                 plasma_noise_state[index] = PLASMA_NOISE_DISABLED
             end
-        elseif electric_lane ~= true and packed.segment.style == "filament" then
-            plasma_flow_speeds[index] = 0
-            -- ABI 8 shares this scalar by style; plasma retains its full data.
-            plasma_noise_state[index] = join_codes[index]
         elseif electric_lane ~= true then
             plasma_flow_speeds[index] = 0
             plasma_noise_state[index] = PLASMA_NOISE_DISABLED
         end
     end
-    for index = count + 1, MAX_SHADER_SEGMENTS do
+    for index = count + 1, LEGACY_SHADER_SEGMENTS do
         packed_values[index] = 0
         if electric_lane ~= true then
             plasma_flow_speeds[index] = 0
@@ -1564,144 +1709,90 @@ local function writeSegmentState(segments, count, current_time, electric_lane, j
     end
 end
 
--- R2.3's planes for zero-based final slot s: vector plane * 16 + floor(s / 4),
--- component s % 4; plane 0 start phase, 1 span, 2 strength. Inactive surfaces
--- and unused slots are zero, and an all-zero upload reuses one table. Returns
--- whether the scalars differ from uploaded, a lane's record (nil: unknown);
--- only then is state.uniforms.surface rebuilt for the upload.
-local function writeSurfaceState(segments, count, uploaded)
-    local scalars = state.uniforms.surfaceScalars
-    local active = false
-    for index = 1, MAX_SHADER_SEGMENTS do
-        local surface = index <= count and segments[index].segment.surface or nil
-        if surface ~= nil and surface.strength > 0 then
-            scalars[index] = surface.phase
-            scalars[MAX_SHADER_SEGMENTS + index] = surface.span
-            scalars[2 * MAX_SHADER_SEGMENTS + index] = surface.strength
-            active = true
-        else
-            scalars[index] = 0
-            scalars[MAX_SHADER_SEGMENTS + index] = 0
-            scalars[2 * MAX_SHADER_SEGMENTS + index] = 0
-        end
-    end
-    if uploaded ~= nil then
-        local changed = false
-        for index = 1, SURFACE_SCALARS do
-            if scalars[index] ~= uploaded[index] then
-                changed = true
-                break
-            end
-        end
-        if not changed then
-            return false
-        end
-    end
-    if not active then
-        state.uniforms.surface = state.uniforms.surfaceZero
-        return true
-    end
-    local vectors = state.uniforms.surfaceVectors
-    for vector = 1, SURFACE_VECTORS do
-        local offset = (vector - 1) * 4
-        vectors[vector] = util.vector4(
-            scalars[offset + 1],
-            scalars[offset + 2],
-            scalars[offset + 3],
-            scalars[offset + 4]
-        )
-    end
-    state.uniforms.surface = vectors
-    return true
-end
-
--- F17's four planes for zero-based final slot s, laid out as the surface's:
--- vector plane * 16 + floor(s / 4), component s % 4; plane 0 a, 1 bGain, 2 p,
--- 3 sceneLight. Unshaded and unused slots are zero (p = 0 marks absence), and
--- an all-zero upload reuses one table. Returns whether the scalars differ from
--- uploaded, a lane's record (nil: unknown); only then is
--- state.uniforms.shading rebuilt for the upload.
-local function writeShadingState(segments, count, uploaded)
-    local scalars = state.uniforms.shadingScalars
-    local active = false
-    for index = 1, MAX_SHADER_SEGMENTS do
-        local value = index <= count and segments[index].segment.shading or nil
-        if value ~= nil then
-            scalars[index] = value.base
-            scalars[MAX_SHADER_SEGMENTS + index] = value.gain
-            scalars[2 * MAX_SHADER_SEGMENTS + index] = value.exponent
-            scalars[3 * MAX_SHADER_SEGMENTS + index] = value.sceneLight
-            active = true
-        else
-            scalars[index] = 0
-            scalars[MAX_SHADER_SEGMENTS + index] = 0
-            scalars[2 * MAX_SHADER_SEGMENTS + index] = 0
-            scalars[3 * MAX_SHADER_SEGMENTS + index] = 0
-        end
-    end
-    if uploaded ~= nil then
-        local changed = false
-        for index = 1, SHADING_SCALARS do
-            if scalars[index] ~= uploaded[index] then
-                changed = true
-                break
-            end
-        end
-        if not changed then
-            return false
-        end
-    end
-    if not active then
-        state.uniforms.shading = state.uniforms.shadingZero
-        return true
-    end
-    local vectors = state.uniforms.shadingVectors
-    for vector = 1, SHADING_VECTORS do
-        local offset = (vector - 1) * 4
-        vectors[vector] = util.vector4(
-            scalars[offset + 1],
-            scalars[offset + 2],
-            scalars[offset + 3],
-            scalars[offset + 4]
-        )
-    end
-    state.uniforms.shading = vectors
-    return true
-end
-
-local function writeElectricBounds(segments, count, camera_pos)
-    local minimum_x, minimum_y, minimum_z = math.huge, math.huge, math.huge
-    local maximum_x, maximum_y, maximum_z = -math.huge, -math.huge, -math.huge
+local function writeElectricBounds(
+    segments,
+    count,
+    projection
+)
+    local packed_bounds = state.uniforms.electricBoundsScalars
+    local union_minimum_x = 1
+    local union_minimum_y = 1
+    local union_maximum_x = 0
+    local union_maximum_y = 0
     for index = 1, count do
-        local segment = segments[index].segment
-        -- Enclose the straight broad path used by the electric shader, with
-        -- a small numerical pad. This bound is independent of the camera view.
-        local margin = math.max(segment.startRadius, segment.endRadius)
-            + math.max(0, segment.styleScale or 0) * 1.25 + 1
-        state.uniforms.electricRadii[index] = margin
-        local a, b = segment.startPos - camera_pos, segment.endPos - camera_pos
-        minimum_x = math.min(minimum_x, a.x - margin, b.x - margin)
-        minimum_y = math.min(minimum_y, a.y - margin, b.y - margin)
-        minimum_z = math.min(minimum_z, a.z - margin, b.z - margin)
-        maximum_x = math.max(maximum_x, a.x + margin, b.x + margin)
-        maximum_y = math.max(maximum_y, a.y + margin, b.y + margin)
-        maximum_z = math.max(maximum_z, a.z + margin, b.z + margin)
+        local minimum_x, minimum_y, maximum_x, maximum_y =
+            packedScreenBounds(segments[index])
+        packed_bounds[index] = packScreenBounds(
+            minimum_x,
+            minimum_y,
+            maximum_x,
+            maximum_y
+        )
+        union_minimum_x = math.min(union_minimum_x, minimum_x)
+        union_minimum_y = math.min(union_minimum_y, minimum_y)
+        union_maximum_x = math.max(union_maximum_x, maximum_x)
+        union_maximum_y = math.max(union_maximum_y, maximum_y)
     end
-    for index = count + 1, MAX_SHADER_SEGMENTS do
-        state.uniforms.electricRadii[index] = 0
+    for index = count + 1, LEGACY_SHADER_SEGMENTS do
+        packed_bounds[index] = 0
     end
-    -- The electric lane reuses the compact scalar scratch array; its own
-    -- shader uniform names the broad radius rather than plasma flow speed.
+
     for block = 1, MAX_SHADER_PALETTES do
         local offset = (block - 1) * 4
-        local radii = state.uniforms.electricRadii
         state.uniforms.plasmaFlowSpeed[block] = util.vector4(
-            radii[offset + 1], radii[offset + 2], radii[offset + 3], radii[offset + 4]
+            packed_bounds[offset + 1],
+            packed_bounds[offset + 2],
+            packed_bounds[offset + 3],
+            packed_bounds[offset + 4]
         )
     end
-    if count <= 0 then return ZERO_VECTOR4, ZERO_VECTOR4 end
-    return util.vector4(minimum_x, minimum_y, minimum_z, 0),
-        util.vector4(maximum_x, maximum_y, maximum_z, 0)
+    if count <= 0 then
+        return util.vector4(0, 0, 0, 0)
+    end
+    return util.vector4(
+        union_minimum_x,
+        union_minimum_y,
+        union_maximum_x,
+        union_maximum_y
+    )
+end
+
+-- The ABI 6 fallback keeps its original fixed-size arrays, which the two legacy
+-- lanes share. Each lane compares against its own copy of what it last sent so
+-- an unchanged array is not uploaded again.
+local function uploadLegacyArray(lane, shader, name, values, size)
+    local shadows = lane.shadows
+    if shadows == nil then
+        shadows = {}
+        lane.shadows = shadows
+    end
+    local shadow = shadows[name]
+    local changed = false
+    if shadow == nil or shadow.epoch ~= lane.uploadEpoch then
+        shadow = shadow or {}
+        shadows[name] = shadow
+        changed = true
+    end
+    for index = 1, size do
+        local value = values[index]
+        local base = index * 4 - 3
+        local x, y, z, w = value.x, value.y, value.z, value.w
+        if shadow[base] ~= x
+            or shadow[base + 1] ~= y
+            or shadow[base + 2] ~= z
+            or shadow[base + 3] ~= w
+        then
+            shadow[base] = x
+            shadow[base + 1] = y
+            shadow[base + 2] = z
+            shadow[base + 3] = w
+            changed = true
+        end
+    end
+    if changed then
+        shader:setVector4Array(name, values)
+        shadow.epoch = lane.uploadEpoch
+    end
 end
 
 local function uploadLane(
@@ -1709,10 +1800,14 @@ local function uploadLane(
     camera_pos,
     segments,
     current_time,
-    electric_lane
+    electric_lane,
+    projection
 )
     local shader = lane.shader
-    local candidate_count = math.min(#segments, MAX_SHADER_SEGMENTS)
+    if not shaderEnabled(lane) then
+        lane.uploadEpoch = (lane.uploadEpoch or 0) + 1
+    end
+    local candidate_count = math.min(#segments, LEGACY_SHADER_SEGMENTS)
     local palettes, palette_overflow, renderable = buildPalettes(
         segments,
         candidate_count
@@ -1727,17 +1822,14 @@ local function uploadLane(
 
     local starts = state.uniforms.starts
     local ends = state.uniforms.ends
-    local join_codes = electric_lane ~= true and filament_joins.encode(segments, count) or nil
-    writeSegmentState(segments, count, current_time, electric_lane, join_codes)
-    local surface_changed = false
-    local shading_changed = false
-    if electric_lane ~= true then
-        surface_changed = writeSurfaceState(segments, count, lane.uploadedSurface)
-        shading_changed = writeShadingState(segments, count, lane.uploadedShading)
-    end
-    local electric_bounds_min, electric_bounds_max
+    writeSegmentState(segments, count, current_time, electric_lane)
+    local electric_union_bounds = nil
     if electric_lane == true then
-        electric_bounds_min, electric_bounds_max = writeElectricBounds(segments, count, camera_pos)
+        electric_union_bounds = writeElectricBounds(
+            segments,
+            count,
+            projection
+        )
     end
     for index = 1, count do
         local packed = segments[index]
@@ -1769,12 +1861,7 @@ local function uploadLane(
         ends[index] = ZERO_VECTOR4
     end
 
-    local ok, err = xpcall(function()
-        -- Lua onFrame precedes the engine camera update. Keep the origin
-        -- paired with every upload so shaders can rebase to the render eye.
-        shader:setVector4("bfxUploadOrigin", util.vector4(
-            camera_pos.x, camera_pos.y, camera_pos.z, 0
-        ))
+    local ok, err = pcall(function()
         if palette_changed then
             shader:setVector4Array("bfxPaletteOuterCore", state.uniforms.paletteOuter)
             shader:setVector4Array("bfxPaletteCoreGeometry", state.uniforms.paletteCore)
@@ -1787,36 +1874,52 @@ local function uploadLane(
                 state.uniforms.paletteLongitudinal
             )
         end
-        shader:setVector4Array("bfxSegmentStartRadius", starts)
-        shader:setVector4Array("bfxSegmentEndMetadata", ends)
-        shader:setVector4Array(
+        uploadLegacyArray(
+            lane,
+            shader,
+            "bfxSegmentStartRadius",
+            starts,
+            LEGACY_SHADER_SEGMENTS
+        )
+        uploadLegacyArray(
+            lane,
+            shader,
+            "bfxSegmentEndMetadata",
+            ends,
+            LEGACY_SHADER_SEGMENTS
+        )
+        uploadLegacyArray(
+            lane,
+            shader,
             "bfxSegmentFeatureState",
-            state.uniforms.featureState
+            state.uniforms.featureState,
+            MAX_SHADER_PALETTES
+        )
+        uploadLegacyArray(
+            lane,
+            shader,
+            "bfxSegmentPlasmaFlowSpeed",
+            state.uniforms.plasmaFlowSpeed,
+            MAX_SHADER_PALETTES
         )
         if electric_lane ~= true then
-            shader:setVector4Array("bfxSegmentPlasmaFlowSpeed", state.uniforms.plasmaFlowSpeed)
-            shader:setVector4Array(
+            uploadLegacyArray(
+                lane,
+                shader,
                 "bfxSegmentPlasmaNoise",
-                state.uniforms.plasmaNoise
+                state.uniforms.plasmaNoise,
+                MAX_SHADER_PALETTES
             )
-            if surface_changed then
-                shader:setVector4Array("bfxSegmentSurface", state.uniforms.surface)
-            end
-            if shading_changed then
-                shader:setVector4Array("bfxSegmentShading", state.uniforms.shading)
-            end
         end
         if electric_lane == true then
-            shader:setVector4Array("bfxElectricBroadRadius", state.uniforms.plasmaFlowSpeed)
-            shader:setVector4("bfxElectricBoundsMin", electric_bounds_min)
-            shader:setVector4("bfxElectricBoundsMax", electric_bounds_max)
+            shader:setVector4(
+                "bfxElectricUnionBounds",
+                electric_union_bounds
+            )
         end
         shader:setInt("bfxSegmentCount", count)
-    end, log.traceback)
+    end)
     if not ok then
-        -- Wherever the sequence failed, neither record holds what the shader has.
-        lane.uploadedSurface = nil
-        lane.uploadedShading = nil
         if not lane.uploadFailureLogged then
             lane.uploadFailureLogged = true
             log.warn(string.format(
@@ -1834,23 +1937,567 @@ local function uploadLane(
     if palette_changed then
         lane.paletteSignature = new_palette_signature
     end
-    if surface_changed then
-        local uploaded = lane.uploadedSurface or {}
-        local scalars = state.uniforms.surfaceScalars
-        for index = 1, SURFACE_SCALARS do
-            uploaded[index] = scalars[index]
-        end
-        lane.uploadedSurface = uploaded
-    end
-    if shading_changed then
-        local uploaded = lane.uploadedShading or {}
-        local scalars = state.uniforms.shadingScalars
-        for index = 1, SHADING_SCALARS do
-            uploaded[index] = scalars[index]
-        end
-        lane.uploadedShading = uploaded
-    end
     return true, #palettes, palette_overflow, count
+end
+
+-- Persistent slot allocation. A record keeps the slot it was given for as long
+-- as it stays selected, so adding or removing one beam re-uploads one 16-record
+-- chunk instead of shifting every later record. The compositor's additive,
+-- join-safe and nearest-base composition are all order independent.
+local function newSlotAllocator(capacity)
+    return {
+        capacity = capacity,
+        byKey = {},
+        owner = {},
+        seen = {},
+        stamp = 0,
+        high = 0,
+    }
+end
+
+local function resetSlotAllocator(allocator)
+    allocator.byKey = {}
+    allocator.owner = {}
+    allocator.seen = {}
+    allocator.stamp = 0
+    allocator.high = 0
+end
+
+-- entries: array of tables. keyOf(entry) returns the primary key and an
+-- optional secondary key. Writes entry.slot (1-based) and returns the highest
+-- occupied slot.
+local function assignSlots(allocator, entries, count, keyOf)
+    allocator.stamp = allocator.stamp + 1
+    local stamp = allocator.stamp
+    local by_key = allocator.byKey
+    local owner = allocator.owner
+    local seen = allocator.seen
+    local pending = nil
+    for index = 1, count do
+        local entry = entries[index]
+        local primary, secondary = keyOf(entry)
+        secondary = secondary or 0
+        local slots = by_key[primary]
+        local slot = slots and slots[secondary] or nil
+        if slot ~= nil and seen[slot] ~= stamp then
+            seen[slot] = stamp
+            entry.slot = slot
+        else
+            entry.slot = nil
+            pending = pending or {}
+            pending[#pending + 1] = entry
+        end
+    end
+    for slot = 1, allocator.high do
+        local current = owner[slot]
+        if current ~= nil and seen[slot] ~= stamp then
+            local slots = by_key[current.primary]
+            if slots ~= nil then
+                slots[current.secondary] = nil
+                if next(slots) == nil then
+                    by_key[current.primary] = nil
+                end
+            end
+            owner[slot] = nil
+        end
+    end
+    if pending ~= nil then
+        local cursor = 1
+        for _, entry in ipairs(pending) do
+            while owner[cursor] ~= nil do
+                cursor = cursor + 1
+            end
+            if cursor > allocator.capacity then
+                break
+            end
+            local primary, secondary = keyOf(entry)
+            secondary = secondary or 0
+            owner[cursor] = { primary = primary, secondary = secondary }
+            local slots = by_key[primary]
+            if slots == nil then
+                slots = {}
+                by_key[primary] = slots
+            end
+            slots[secondary] = cursor
+            seen[cursor] = stamp
+            entry.slot = cursor
+        end
+    end
+    local high = 0
+    for slot = allocator.capacity, 1, -1 do
+        if owner[slot] ~= nil then
+            high = slot
+            break
+        end
+    end
+    allocator.high = high
+    return high
+end
+
+for page_index = 1, TILED_PAGE_COUNT do
+    state.tiledUniforms.recordSlots[page_index] =
+        newSlotAllocator(SEGMENTS_PER_PAGE)
+    state.tiledUniforms.paletteSlots[page_index] =
+        newSlotAllocator(PALETTES_PER_PAGE)
+    state.tiledUniforms.occupied[page_index] = {}
+end
+
+local function recordSlotKey(packed)
+    return packed.compositeKey, packed.slotId or packed.order
+end
+
+local function paletteSlotKey(entry)
+    return entry.key
+end
+
+local function segmentCoordinates(segment)
+    local cached = segment.coordinateCache
+    if cached == nil then
+        local start_pos = segment.startPos
+        local end_pos = segment.endPos
+        cached = {
+            start_pos.x,
+            start_pos.y,
+            start_pos.z,
+            end_pos.x,
+            end_pos.y,
+            end_pos.z,
+        }
+        segment.coordinateCache = cached
+    end
+    return cached
+end
+
+local function segmentEnvelopeRadius(segment)
+    local cached = segment.envelopeCache
+    if cached == nil then
+        cached = segmentVisualEnvelope(segment)
+        segment.envelopeCache = cached
+    end
+    return cached
+end
+
+-- Positions are uploaded relative to a world anchor that only moves when the
+-- camera has travelled a long way from it. The shader adds anchor - eye using
+-- the engine's own eye position, so a static beam needs no upload of any kind
+-- while the player walks or turns.
+local function tiledAnchorOffset(camera_pos)
+    local anchor = state.tiledUniforms.anchor
+    local camera_x = camera_pos.x
+    local camera_y = camera_pos.y
+    local camera_z = camera_pos.z
+    if anchor.x == nil
+        or math.abs(camera_x - anchor.x) > ANCHOR_REACH
+        or math.abs(camera_y - anchor.y) > ANCHOR_REACH
+        or math.abs(camera_z - anchor.z) > ANCHOR_REACH
+    then
+        anchor.x = math.floor(camera_x / ANCHOR_GRID + 0.5) * ANCHOR_GRID
+        anchor.y = math.floor(camera_y / ANCHOR_GRID + 0.5) * ANCHOR_GRID
+        anchor.z = math.floor(camera_z / ANCHOR_GRID + 0.5) * ANCHOR_GRID
+    end
+    return anchor.x, anchor.y, anchor.z
+end
+
+local function writeTiledPalettes(page_index, palettes)
+    local uniforms = state.tiledUniforms
+    local allocator = uniforms.paletteSlots[page_index]
+    assignSlots(allocator, palettes, #palettes, paletteSlotKey)
+    local offset = (page_index - 1) * PALETTES_PER_PAGE
+    for _, entry in ipairs(palettes) do
+        local target_index = offset + entry.slot
+        setSlot(
+            uniforms.paletteOuter,
+            target_index,
+            entry.color[1],
+            entry.color[2],
+            entry.color[3],
+            entry.coreRatio
+        )
+        setSlot(
+            uniforms.paletteCore,
+            target_index,
+            entry.coreColor[1],
+            entry.coreColor[2],
+            entry.coreColor[3],
+            entry.styleScale
+        )
+        setSlot(
+            uniforms.paletteBaseShape,
+            target_index,
+            entry.baseShape[1],
+            entry.baseShape[2],
+            entry.baseShape[3],
+            entry.baseShape[4]
+        )
+        setSlot(
+            uniforms.paletteLongitudinal,
+            target_index,
+            entry.longitudinal.shape,
+            entry.longitudinal.endRadius,
+            entry.longitudinal.primary,
+            entry.longitudinal.secondary
+        )
+    end
+end
+
+-- Neighbor references only become known after both pages own their final slots.
+-- The composite shader reads one pair of packed lighting values per lit slot.
+local function writeFilamentLight(uniforms, slot, light)
+    local array = uniforms.filamentLight
+    local index = math.floor((slot + 1) / 2)
+    local base = (index - 1) * 4
+    if slot % 2 == 1 then
+        setSlot(array, index, light.profile, light.light,
+            array.numbers[base + 3], array.numbers[base + 4])
+    else
+        setSlot(array, index, array.numbers[base + 1], array.numbers[base + 2],
+            light.profile, light.light)
+    end
+    uniforms.hasLighting = true
+end
+
+-- Writes one page's records into its four 16-record chunks. Returns the page
+-- count the shader must iterate (the highest occupied slot), the number of
+-- live records, and the union of their conservative screen bounds.
+local function writeTiledPage(
+    page_index,
+    segments,
+    palettes,
+    anchor_x,
+    anchor_y,
+    anchor_z,
+    current_time
+)
+    local uniforms = state.tiledUniforms
+    local count = math.min(#segments, SEGMENTS_PER_PAGE)
+    local high = uniforms.recordSlots[page_index].high
+    local first_chunk = (page_index - 1) * CHUNKS_PER_PAGE
+    local chunks = uniforms.chunks
+    local occupied = uniforms.occupied[page_index]
+    for slot = 1, high do
+        occupied[slot] = false
+    end
+    local union_minimum_x = 1
+    local union_minimum_y = 1
+    local union_maximum_x = 0
+    local union_maximum_y = 0
+
+    for index = 1, count do
+        local packed = segments[index]
+        local slot = packed.slot
+        if slot ~= nil then
+            occupied[slot] = true
+            local segment = packed.segment
+            local chunk = chunks[
+                first_chunk + math.floor((slot - 1) / RECORDS_PER_CHUNK) + 1
+            ]
+            local local_slot = (slot - 1) % RECORDS_PER_CHUNK + 1
+            local coordinates = segmentCoordinates(segment)
+            local palette = palettes[packed.paletteIndex + 1]
+            local metadata = beam_styles.encodeMetadata(
+                segment.style,
+                palette.slot - 1,
+                packed.opacity,
+                segment.intensity,
+                segment.seed
+            )
+            setSlot(
+                chunk.starts,
+                local_slot,
+                coordinates[1] - anchor_x,
+                coordinates[2] - anchor_y,
+                coordinates[3] - anchor_z,
+                segment.startRadius
+            )
+            setSlot(
+                chunk.ends,
+                local_slot,
+                coordinates[4] - anchor_x,
+                coordinates[5] - anchor_y,
+                coordinates[6] - anchor_z,
+                metadata
+            )
+            local feature = quantizeUnit(packed.lifecycle or 1, UINT8_MAX)
+                + longitudinalPhase(segment, current_time) * 256
+            local plasma_flow = 0
+            local plasma_noise = PLASMA_NOISE_DISABLED
+            if segment.style == "filament" then
+                -- Solid filaments reuse the longitudinal phase and plasma fields.
+                -- Each integer stays within the exact 24-bit float range.
+                plasma_noise = packed.joins or 0
+                if segment.surface then
+                    local surface = segment.surface
+                    feature = feature + quantizeUnit(surface.phase, UINT16_MAX) * 256
+                    plasma_flow = surface.span
+                    plasma_noise = plasma_noise + quantizeUnit(surface.strength, UINT8_MAX) * 65536
+                end
+                if segment.shading then
+                    plasma_flow = -1 - plasma_flow
+                    writeFilamentLight(uniforms, (page_index - 1) * SEGMENTS_PER_PAGE + slot,
+                        segment.shading)
+                end
+            elseif segment.style == "plasma" then
+                plasma_flow = clamp(
+                    tonumber(segment.plasmaFlowSpeed)
+                        or constants.DEFAULT_PLASMA_FLOW_SPEED,
+                    constants.MIN_PLASMA_FLOW_SPEED,
+                    constants.MAX_PLASMA_FLOW_SPEED
+                )
+                if segment.plasmaNoise == true then
+                    local longitudinal = segment.longitudinal or {}
+                    plasma_noise = clamp(
+                        tonumber(longitudinal.pathOffset) or 0,
+                        -FEATURE_DISTANCE_MAX,
+                        FEATURE_DISTANCE_MAX
+                    )
+                end
+            end
+            setSlot(
+                chunk.states,
+                local_slot,
+                feature,
+                plasma_flow,
+                plasma_noise,
+                segmentEnvelopeRadius(segment)
+            )
+            local minimum_x, minimum_y, maximum_x, maximum_y =
+                packedScreenBounds(packed)
+            union_minimum_x = math.min(union_minimum_x, minimum_x)
+            union_minimum_y = math.min(union_minimum_y, minimum_y)
+            union_maximum_x = math.max(union_maximum_x, maximum_x)
+            union_maximum_y = math.max(union_maximum_y, maximum_y)
+        end
+    end
+    -- A freed slot below the page count stays inside the shader's loop. Its
+    -- negative envelope tells the staging pass to give it no screen footprint.
+    for slot = 1, high do
+        if not occupied[slot] then
+            local chunk = chunks[
+                first_chunk + math.floor((slot - 1) / RECORDS_PER_CHUNK) + 1
+            ]
+            setSlot(
+                chunk.states,
+                (slot - 1) % RECORDS_PER_CHUNK + 1,
+                0,
+                0,
+                PLASMA_NOISE_DISABLED,
+                UNUSED_RECORD_ENVELOPE
+            )
+        end
+    end
+    return high,
+        count,
+        union_minimum_x,
+        union_minimum_y,
+        union_maximum_x,
+        union_maximum_y
+end
+
+-- Scalar uniforms are cheap to set, but stock OpenMW 0.51 still writes every
+-- set into its settings document, so unchanged values are not re-sent either.
+local function sendTiledScalar(lane, key, sender, ...)
+    local sent = lane.sentScalars
+    local previous = sent[key]
+    local count = select("#", ...)
+    local changed = previous == nil or previous.epoch ~= lane.uploadEpoch
+    if not changed then
+        for index = 1, count do
+            if previous[index] ~= (select(index, ...)) then
+                changed = true
+                break
+            end
+        end
+    end
+    if not changed then
+        return
+    end
+    sender(...)
+    previous = previous or {}
+    for index = 1, count do
+        previous[index] = (select(index, ...))
+    end
+    previous.epoch = lane.uploadEpoch
+    sent[key] = previous
+end
+
+local function sendTiledCounts(lane, shader, count0, count1)
+    sendTiledScalar(lane, "count0", function(value)
+        shader:setInt("bfxPage0SegmentCount", value)
+    end, count0)
+    sendTiledScalar(lane, "count1", function(value)
+        shader:setInt("bfxPage1SegmentCount", value)
+    end, count1)
+end
+
+local function uploadTiled(lane, camera_pos, pages, current_time)
+    local shader = lane.shader
+    -- OpenMW silently drops uniform sets while postprocessing is off, and a
+    -- technique that is not in the chain may have been reset. Only trust the
+    -- recorded upload state while the technique is verifiably enabled.
+    if not shaderEnabled(lane) then
+        lane.uploadEpoch = lane.uploadEpoch + 1
+    end
+    local epoch = lane.uploadEpoch
+    local uniforms = state.tiledUniforms
+    local anchor_x, anchor_y, anchor_z = tiledAnchorOffset(camera_pos)
+
+    local page_palette_counts = {}
+    local palette_overflow = false
+    local palette_count = 0
+    local counts = {}
+    local union_minimum_x = 1
+    local union_minimum_y = 1
+    local union_maximum_x = 0
+    local union_maximum_y = 0
+    local total_count = 0
+    for page_index = 1, TILED_PAGE_COUNT do
+        local page = pages[page_index] or { segments = {} }
+        local palettes, overflow, renderable = buildPalettes(
+            page.segments or {},
+            math.min(#(page.segments or {}), SEGMENTS_PER_PAGE),
+            PALETTES_PER_PAGE
+        )
+        pages[page_index] = page
+        page.segments = renderable
+        page.palettes = palettes
+        assignSlots(uniforms.recordSlots[page_index], renderable, #renderable, recordSlotKey)
+        page_palette_counts[page_index] = #palettes
+        palette_count = palette_count + #palettes
+        palette_overflow = palette_overflow or overflow
+        writeTiledPalettes(page_index, palettes)
+    end
+    filament.connect(pages)
+    uniforms.hasLighting = false
+    for page_index = 1, TILED_PAGE_COUNT do
+        local page = pages[page_index]
+        local high, live, minimum_x, minimum_y, maximum_x, maximum_y =
+            writeTiledPage(
+                page_index,
+                page.segments,
+                page.palettes,
+                anchor_x,
+                anchor_y,
+                anchor_z,
+                current_time
+            )
+        counts[page_index] = high
+        total_count = total_count + live
+        if live > 0 then
+            union_minimum_x = math.min(union_minimum_x, minimum_x)
+            union_minimum_y = math.min(union_minimum_y, minimum_y)
+            union_maximum_x = math.max(union_maximum_x, maximum_x)
+            union_maximum_y = math.max(union_maximum_y, maximum_y)
+        end
+    end
+    -- Snap the union outward so sub-pixel camera motion does not change it.
+    if total_count > 0 then
+        union_minimum_x = math.floor(clamp(union_minimum_x, 0, 1) * 64) / 64
+        union_minimum_y = math.floor(clamp(union_minimum_y, 0, 1) * 64) / 64
+        union_maximum_x = math.ceil(clamp(union_maximum_x, 0, 1) * 64) / 64
+        union_maximum_y = math.ceil(clamp(union_maximum_y, 0, 1) * 64) / 64
+    else
+        union_minimum_x, union_minimum_y = 0, 0
+        union_maximum_x, union_maximum_y = 0, 0
+    end
+
+    local uploaded_arrays = 0
+    local ok, err = pcall(function()
+        uploaded_arrays = uploaded_arrays
+            + uploadSlotArray(shader, uniforms.paletteOuter, epoch)
+            + uploadSlotArray(shader, uniforms.paletteCore, epoch)
+            + uploadSlotArray(shader, uniforms.paletteBaseShape, epoch)
+            + uploadSlotArray(shader, uniforms.paletteLongitudinal, epoch)
+        if uniforms.hasLighting then
+            uploaded_arrays = uploaded_arrays + uploadSlotArray(shader, uniforms.filamentLight, epoch)
+        end
+        for page_index = 1, TILED_PAGE_COUNT do
+            local used_chunks = math.ceil(
+                (counts[page_index] or 0) / RECORDS_PER_CHUNK
+            )
+            local first_chunk = (page_index - 1) * CHUNKS_PER_PAGE
+            for chunk_index = first_chunk + 1, first_chunk + used_chunks do
+                local chunk = uniforms.chunks[chunk_index]
+                uploaded_arrays = uploaded_arrays
+                    + uploadSlotArray(shader, chunk.starts, epoch)
+                    + uploadSlotArray(shader, chunk.ends, epoch)
+                    + uploadSlotArray(shader, chunk.states, epoch)
+            end
+        end
+        sendTiledCounts(lane, shader, counts[1] or 0, counts[2] or 0)
+        sendTiledScalar(lane, "anchor", function(x, y, z)
+            shader:setVector3("bfxAnchor", util.vector3(x, y, z))
+        end, anchor_x, anchor_y, anchor_z)
+        sendTiledScalar(lane, "union", function(x0, y0, x1, y1)
+            shader:setVector4(
+                "bfxBeamUnionBounds",
+                util.vector4(x0, y0, x1, y1)
+            )
+        end,
+            union_minimum_x,
+            union_minimum_y,
+            union_maximum_x,
+            union_maximum_y
+        )
+    end)
+    state.diagnostics.uploadedArrays = uploaded_arrays
+    if not ok then
+        if not lane.uploadFailureLogged then
+            lane.uploadFailureLogged = true
+            log.warn(string.format(
+                "Beam tiled shader uniform upload failed name=%s err=%s",
+                lane.name,
+                tostring(err)
+            ))
+        end
+        return false, 0, false, 0, counts, page_palette_counts
+    end
+
+    lane.uploadFailureLogged = false
+    lane.nextUploadRetryAt = 0
+    lane.lastUploadedCount = total_count
+    return true,
+        palette_count,
+        palette_overflow,
+        total_count,
+        counts,
+        page_palette_counts
+end
+
+local function serviceTiled(lane, pages, camera_pos, current_time)
+    local total = 0
+    for page_index = 1, TILED_PAGE_COUNT do
+        total = total + #((pages[page_index] or {}).segments or {})
+    end
+    if total == 0 then
+        if laneActive(lane) then
+            disableShader(lane)
+        end
+        return true, 0, false, 0, { 0, 0 }, { 0, 0 }
+    end
+    if ensureShader(lane, current_time) == nil then
+        return false, 0, false, 0, { 0, 0 }, { 0, 0 }
+    end
+    state.diagnostics.tiledBackendAvailable = true
+    if current_time < lane.nextUploadRetryAt then
+        return false, 0, false, 0, { 0, 0 }, { 0, 0 }
+    end
+    if not requestShaderEnable(lane, current_time) then
+        return false, 0, false, 0, { 0, 0 }, { 0, 0 }
+    end
+    local ok, palette_count, palette_overflow, uploaded_count, counts,
+        page_palette_counts =
+        uploadTiled(lane, camera_pos, pages, current_time)
+    if not ok then
+        disableShader(lane, true)
+        lane.nextUploadRetryAt = current_time + SHADER_RETRY_SECONDS
+        return false, 0, false, 0, { 0, 0 }, { 0, 0 }
+    end
+    return true,
+        palette_count,
+        palette_overflow,
+        uploaded_count,
+        counts,
+        page_palette_counts
 end
 
 local function splitRenderLanes(segments)
@@ -1866,14 +2513,111 @@ local function splitRenderLanes(segments)
     return core_segments, electric_segments
 end
 
+local function prepareTiledPages(selected, remaining)
+    for _, collection in ipairs({ selected or {}, remaining or {} }) do
+        for _, candidate in ipairs(collection) do
+            local entry = paletteEntry(candidate.segment)
+            candidate.paletteClassKey = entry.classKey
+            candidate.paletteKey = entry.key
+            candidate.paletteBackfill = nil
+        end
+    end
+    local pages, packed, stats = scheduler.packPages(
+        selected,
+        remaining,
+        {
+            pageCount = TILED_PAGE_COUNT,
+            pageCapacity = SEGMENTS_PER_PAGE,
+            paletteCapacity = PALETTES_PER_PAGE,
+            classKey = function(candidate)
+                return candidate.paletteClassKey
+            end,
+            paletteKey = function(candidate)
+                return candidate.paletteKey
+            end,
+        }
+    )
+    local coverage = 0
+    local tile_references = 0
+    local full_screen_bounds = 0
+    local tile_columns = state.viewportWidth ~= nil
+        and math.max(1, math.ceil(state.viewportWidth / 16))
+        or nil
+    local tile_rows = state.viewportHeight ~= nil
+        and math.max(1, math.ceil(state.viewportHeight / 16))
+        or nil
+    for _, candidate in ipairs(packed) do
+        coverage = coverage + (tonumber(candidate.screenCoverage) or 1)
+        if tile_columns ~= nil and tile_rows ~= nil then
+            local minimum_x, minimum_y, maximum_x, maximum_y =
+                packedScreenBounds(candidate)
+            local first_x = math.max(
+                0,
+                math.min(tile_columns - 1, math.floor(minimum_x * tile_columns))
+            )
+            local first_y = math.max(
+                0,
+                math.min(tile_rows - 1, math.floor(minimum_y * tile_rows))
+            )
+            local last_x = math.max(
+                first_x,
+                math.min(tile_columns - 1, math.ceil(maximum_x * tile_columns) - 1)
+            )
+            local last_y = math.max(
+                first_y,
+                math.min(tile_rows - 1, math.ceil(maximum_y * tile_rows) - 1)
+            )
+            tile_references = tile_references
+                + (last_x - first_x + 1) * (last_y - first_y + 1)
+        end
+        if candidate.screenBoundsUncertain == true then
+            full_screen_bounds = full_screen_bounds + 1
+        end
+    end
+    return pages,
+        packed,
+        stats,
+        coverage,
+        full_screen_bounds,
+        tile_references
+end
+
+local function fallbackSelection(selected, remaining)
+    local candidates = {}
+    for _, candidate in ipairs(selected or {}) do
+        candidates[#candidates + 1] = candidate
+    end
+    for _, candidate in ipairs(remaining or {}) do
+        candidates[#candidates + 1] = candidate
+    end
+    local fallback = scheduler.select(
+        candidates,
+        LEGACY_SHADER_SEGMENTS,
+        state.fallbackScheduler
+    )
+    table.sort(fallback, function(left, right)
+        if left.viewportPriority ~= right.viewportPriority then
+            return left.viewportPriority < right.viewportPriority
+        end
+        if left.distanceSquared ~= right.distanceSquared then
+            return left.distanceSquared < right.distanceSquared
+        end
+        if left.beamId ~= right.beamId then
+            return left.beamId < right.beamId
+        end
+        return left.order < right.order
+    end)
+    return fallback
+end
+
 local function serviceLane(
     lane,
     segments,
     camera_pos,
     current_time,
-    electric_lane
+    electric_lane,
+    projection
 )
-    lane.paletteCulled = 0
     if #segments == 0 then
         if laneActive(lane) then
             disableShader(lane)
@@ -1895,36 +2639,36 @@ local function serviceLane(
         camera_pos,
         segments,
         current_time,
-        electric_lane
+        electric_lane,
+        projection
     )
     if not ok then
         disableShader(lane, true)
         lane.nextUploadRetryAt = current_time + SHADER_RETRY_SECONDS
         return false, 0, false, 0
     end
-    lane.paletteCulled = math.max(0, #segments - uploaded_count)
-    return shaderEnabled(lane), palette_count, palette_overflow, uploaded_count
+    return true, palette_count, palette_overflow, uploaded_count
 end
 
 local function updateCapacityDiagnostics(
     active_count,
-    selected_count,
     rendered_count,
+    capacity_culled_count,
     palette_culled_count
 )
     local eligible_count = tonumber(state.diagnostics.eligibleSegments) or 0
     state.diagnostics.renderedSegments = rendered_count
-    state.diagnostics.culledByCapacity = math.max(0, eligible_count - selected_count)
+    state.diagnostics.culledByCapacity = math.max(0, capacity_culled_count)
     state.diagnostics.culledByPalette = math.max(0, palette_culled_count)
-    if eligible_count > selected_count and not state.overflowLogged then
+    if eligible_count > rendered_count and not state.overflowLogged then
         state.overflowLogged = true
         log.warn(string.format(
             "Beam visual capacity reached eligible=%d rendered=%d active=%d; gameplay remains active",
             eligible_count,
-            selected_count,
+            rendered_count,
             active_count
         ))
-    elseif eligible_count <= selected_count then
+    elseif eligible_count <= rendered_count then
         state.overflowLogged = false
     end
 end
@@ -1933,14 +2677,56 @@ local function hasAnyBeams()
     return next(state.beams) ~= nil
 end
 
+-- Called every frame that has nothing to draw. The legacy lanes are disabled at
+-- once; the tiled technique is first zeroed and only disabled after it has
+-- stayed idle for SHADER_LINGER_SECONDS.
+local function idleShaders()
+    if laneActive(state.lanes.core) then
+        disableShader(state.lanes.core)
+    end
+    if laneActive(state.lanes.electric) then
+        disableShader(state.lanes.electric)
+    end
+    local tiled = state.lanes.tiled
+    if laneActive(tiled) then
+        local enabled = tiled.shader ~= nil and shaderEnabled(tiled)
+        local real_time = core.getRealTime()
+        if state.idleSince == nil then
+            state.idleSince = real_time
+            if enabled then
+                pcall(sendTiledCounts, tiled, tiled.shader, 0, 0)
+            end
+            tiled.lastUploadedCount = 0
+        end
+        if not enabled
+            or real_time - state.idleSince >= SHADER_LINGER_SECONDS
+        then
+            disableShader(tiled)
+            state.idleSince = nil
+        end
+    end
+    state.diagnostics.renderedSegments = 0
+    state.diagnostics.culledByPalette = 0
+    state.diagnostics.paletteCount = 0
+    state.diagnostics.paletteOverflow = false
+    state.diagnostics.backend = "none"
+    state.diagnostics.backendReason = "no_segments"
+    state.diagnostics.coverageRatio = 0
+    state.diagnostics.tiledBackendActive = false
+    state.diagnostics.fallbackActive = false
+    state.diagnostics.page0Segments = 0
+    state.diagnostics.page1Segments = 0
+    state.diagnostics.page0Palettes = 0
+    state.diagnostics.page1Palettes = 0
+    state.diagnostics.estimatedScreenCoverage = 0
+    state.diagnostics.estimatedTileReferences = 0
+    state.diagnostics.fullScreenBoundSegments = 0
+    state.coverageLegacyPreferred = false
+end
+
 local function disableWhenEmpty()
-    if not hasAnyBeams()
-        and (
-            laneActive(state.lanes.core)
-            or laneActive(state.lanes.electric)
-        )
-    then
-        disableAllShaders()
+    if not hasAnyBeams() then
+        idleShaders()
     end
 end
 
@@ -1953,6 +2739,7 @@ end
 local function clearFrameworkBeams()
     state.beams = {}
     scheduler.reset(state.scheduler)
+    scheduler.reset(state.fallbackScheduler)
     disableWhenEmpty()
 end
 
@@ -1964,8 +2751,6 @@ function beam_renderer.beginRendererSession(renderer_session)
     if not accepted then
         return false, err
     end
-    disableStaleFrameworkShaders()
-    disableShader(state.textureInset)
     clearFrameworkBeams()
     return true
 end
@@ -2009,34 +2794,12 @@ local function renderBeamFromPacket(packet)
     return nil
 end
 
--- F16's engine check: the core lane's image and its mip levels at the
--- screen's top left, drawn by the inset technique, which loads on first use.
--- Returns false, after logging once, when the inset cannot be switched on.
-function beam_renderer.setTextureDiagnostic(enabled)
-    assert(type(enabled) == "boolean", "setTextureDiagnostic expects a boolean")
-    local inset = state.textureInset
-    if not enabled then
-        disableShader(inset)
-        return true
-    end
-    local current_time = now() or 0
-    if ensureShader(inset, current_time) == nil then
-        return false
-    end
-    -- A request still awaiting OpenMW's deferred activation counts as on.
-    if requestShaderEnable(inset, current_time) or inset.shaderRequested then
-        return true
-    end
-    disableShader(inset)
-    return false
-end
-
 function beam_renderer.setResyncHandler(handler)
     state.resyncHandler = type(handler) == "function" and handler or nil
 end
 
 function beam_renderer.protocolStatus()
-    ---@type table<string, boolean|number|string>
+    ---@type table<string, any>
     local status = protocol_state.status(state.protocol)
     for name, value in pairs(state.diagnostics) do
         status[name] = value
@@ -2044,19 +2807,16 @@ function beam_renderer.protocolStatus()
     status.rendererAvailable = postprocessingAvailable()
     status.shaderLoaded = state.lanes.core.shader ~= nil
         or state.lanes.electric.shader ~= nil
-    status.shaderEnabled = shaderEnabled(state.lanes.core)
+        or state.lanes.tiled.shader ~= nil
+    status.shaderEnabled = shaderEnabled(state.lanes.tiled)
+        or shaderEnabled(state.lanes.core)
         or shaderEnabled(state.lanes.electric)
+    status.tiledShaderLoaded = state.lanes.tiled.shader ~= nil
+    status.tiledShaderEnabled = shaderEnabled(state.lanes.tiled)
     status.coreShaderLoaded = state.lanes.core.shader ~= nil
     status.coreShaderEnabled = shaderEnabled(state.lanes.core)
     status.electricShaderLoaded = state.lanes.electric.shader ~= nil
     status.electricShaderEnabled = shaderEnabled(state.lanes.electric)
-    for name, lane in pairs(state.lanes) do
-        local enabled = shaderEnabled(lane)
-        status[name .. "ShaderActivation"] = enabled and "active"
-            or (lane.shaderFailureLogged and "unavailable")
-            or (lane.shaderRequested and "pending") or "idle"
-    end
-    status.paletteCapacityPerLane = MAX_SHADER_PALETTES
     return status
 end
 
@@ -2071,6 +2831,130 @@ function beam_renderer.onSnapshot(payload)
         return false, "invalid_render_packet"
     end
     state.beams[result.packet.compositeRenderKey] = beam
+    return true
+end
+
+-- Segments added to the end of a beam. The segments already held stay as they
+-- are (keeping their shader slots and cached coordinates); those the provider
+-- evicted are dropped by serial and the new ones are added after them.
+function beam_renderer.onAppend(payload)
+    local result = protocol_state.applyAppend(state.protocol, payload)
+    handleProtocolResult(result)
+    if not result.accepted then
+        return false, result.error
+    end
+    local packet = result.packet
+    local key = packet.compositeRenderKey
+    local beam = state.beams[key]
+    if beam == nil then
+        -- Everything held here had already expired and the beam was dropped.
+        -- The packet carries the beam-level fields, so start it again from
+        -- the new segments.
+        beam = renderBeamFromPacket(packet)
+        if beam == nil then
+            return false, "invalid_render_packet"
+        end
+        state.beams[key] = beam
+        return true
+    end
+
+    local added = {}
+    for index, segment in ipairs(packet.segments) do
+        local copied = copyProtocolSegment(segment, beam, index)
+        if copied == nil then
+            return false, "invalid_render_packet"
+        end
+        added[index] = copied
+    end
+
+    local segments = beam.segments
+    local retain_from = packet.retainFromSerial
+    local kept = 0
+    local held = #segments
+    for index = 1, held do
+        local segment = segments[index]
+        if (segment.serial or 0) >= retain_from then
+            kept = kept + 1
+            segments[kept] = segment
+        end
+    end
+    for index = held, kept + 1, -1 do
+        segments[index] = nil
+    end
+    for index = 1, #added do
+        segments[kept + index] = added[index]
+    end
+    beam.revision = packet.revision
+    return true
+end
+
+-- Position-only update for a connected path. The retained segment tables are
+-- kept, so their cached palette entries and envelopes stay valid; only the
+-- endpoints, path offsets and (for loops) the loop length change.
+local function applyGeometryPacket(packet)
+    local beam = state.beams[packet.compositeRenderKey]
+    if beam == nil then
+        -- The beam already expired on this side.
+        return true
+    end
+    local segments = beam.segments
+    local count = #segments
+    if count ~= packet.segmentCount then
+        -- A segment expired locally; the beam is ending and keeps its shape.
+        return true
+    end
+    local points = packet.points
+    local offsets = packet.pathOffsets
+    for index = 1, count do
+        local segment = segments[index]
+        local base = (index - 1) * 3
+        segment.startPos = util.vector3(
+            points[base + 1],
+            points[base + 2],
+            points[base + 3]
+        )
+        segment.endPos = util.vector3(
+            points[base + 4],
+            points[base + 5],
+            points[base + 6]
+        )
+        segment.coordinateCache = nil
+        local longitudinal = segment.longitudinal
+        if longitudinal ~= nil then
+            longitudinal.pathOffset = offsets[index]
+            if segment.surface then
+                filament.move(segment.surface, offsets[index],
+                    points[base + 1], points[base + 2], points[base + 3],
+                    points[base + 4], points[base + 5], points[base + 6])
+            end
+            if packet.loopLength ~= nil and longitudinal.loop == true then
+                longitudinal.loopLength = packet.loopLength
+            end
+        end
+    end
+    beam.revision = packet.revision
+    return true
+end
+
+function beam_renderer.onGeometry(payload)
+    local result = protocol_state.applyGeometry(state.protocol, payload)
+    handleProtocolResult(result)
+    if not result.accepted then
+        return false, result.error
+    end
+    return applyGeometryPacket(result.packet)
+end
+
+-- Several position-only updates delivered as one event.
+function beam_renderer.onGeometryBatch(payload)
+    local result = protocol_state.applyGeometryBatch(state.protocol, payload)
+    handleProtocolResult(result)
+    if not result.accepted then
+        return false, result.error
+    end
+    for _, packet in ipairs(result.packets) do
+        applyGeometryPacket(packet)
+    end
     return true
 end
 
@@ -2090,6 +2974,7 @@ function beam_renderer.onProviderReset(payload)
     handleProtocolResult(result)
     if result.accepted and result.clear then
         scheduler.reset(state.scheduler)
+        scheduler.reset(state.fallbackScheduler)
     end
     return result.accepted, result.error
 end
@@ -2102,80 +2987,192 @@ end
 
 function beam_renderer.onFrame()
     local current_time = now()
-    state.diagnostics.uploadedSegments = 0
-    state.diagnostics.corePaletteCount = 0
-    state.diagnostics.electricPaletteCount = 0
-    state.diagnostics.paletteCount = 0
-    state.diagnostics.paletteOverflow = false
-    state.diagnostics.uploadHealthy = true
     local ok_camera, camera_pos = pcall(camera.getPosition)
-    if current_time == nil or not ok_camera or camera_pos == nil then
-        state.diagnostics.uploadHealthy = false
+    if not ok_camera or camera_pos == nil then
         state.diagnostics.eligibleSegments = 0
         state.diagnostics.renderedSegments = 0
         state.diagnostics.culledByCapacity = 0
         state.diagnostics.culledByPalette = 0
-        if laneActive(state.lanes.core)
+        state.diagnostics.backend = "none"
+        state.diagnostics.backendReason = "camera_unavailable"
+        state.diagnostics.coverageRatio = 0
+        state.coverageLegacyPreferred = false
+        if laneActive(state.lanes.tiled)
+            or laneActive(state.lanes.core)
             or laneActive(state.lanes.electric)
         then
             disableAllShaders()
         end
         return
     end
-    local segments, active_count = collectSegments(
+    local segments, active_count, _, projection, remaining = collectSegments(
         camera_pos,
         current_time,
         currentSpaceKey()
     )
     if #segments == 0 then
         state.diagnostics.culledByPalette = 0
-        if laneActive(state.lanes.core)
-            or laneActive(state.lanes.electric)
-        then
-            disableAllShaders()
-        end
+        state.diagnostics.paletteBackfilledSegments = 0
+        state.diagnostics.estimatedScreenCoverage = 0
+        state.diagnostics.estimatedTileReferences = 0
+        state.diagnostics.fullScreenBoundSegments = 0
+        state.diagnostics.backendReason = "no_segments"
+        state.diagnostics.coverageRatio = 0
+        state.diagnostics.uploadedArrays = 0
+        state.coverageLegacyPreferred = false
+        state.selectionPressure = false
+        idleShaders()
         return
     end
+    state.idleSince = nil
 
-    local core_segments, electric_segments = splitRenderLanes(segments)
-    local core_ok, core_palettes, core_palette_overflow, core_uploaded = serviceLane(
-        state.lanes.core,
-        core_segments,
-        camera_pos,
-        current_time,
-        false
-    )
-    local electric_ok, electric_palettes, electric_palette_overflow,
-        electric_uploaded = serviceLane(
-        state.lanes.electric,
-        electric_segments,
-        camera_pos,
-        current_time,
-        true
-    )
-    state.diagnostics.uploadHealthy = core_ok and electric_ok
-    state.diagnostics.paletteCount = core_palettes + electric_palettes
-    state.diagnostics.corePaletteCount = core_palettes
-    state.diagnostics.electricPaletteCount = electric_palettes
-    state.diagnostics.paletteOverflow = core_palette_overflow
-        or electric_palette_overflow
-    state.diagnostics.uploadedSegments = core_uploaded + electric_uploaded
-    local rendered_count = (core_ok and core_uploaded or 0)
-        + (electric_ok and electric_uploaded or 0)
-    local palette_culled = state.lanes.core.paletteCulled
-        + state.lanes.electric.paletteCulled
-    updateCapacityDiagnostics(
-        active_count,
-        #segments,
-        rendered_count,
-        palette_culled
-    )
+    local pages, tiled_segments, pack_stats, coverage, full_screen_bounds,
+        tile_references =
+        prepareTiledPages(segments, remaining)
+    local tile_count = nil
+    if state.viewportWidth ~= nil and state.viewportHeight ~= nil then
+        tile_count = math.max(1, math.ceil(state.viewportWidth / 16))
+            * math.max(1, math.ceil(state.viewportHeight / 16))
+    end
+    -- The ABI 6 pair is a load-failure fallback only. Measured in OpenMW 0.51
+    -- the two backends differ by well under a millisecond of GPU time, while
+    -- the legacy lanes must re-upload camera-relative positions every frame
+    -- the camera moves. The coverage ratio is still reported for diagnostics.
+    local _, coverage_ratio = render_backend.preferLegacyForCoverage({
+        segmentCount = #segments,
+        legacyCapacity = LEGACY_SHADER_SEGMENTS,
+        screenCoverage = coverage,
+        tileReferences = tile_references,
+        tileCount = tile_count,
+        currentlyLegacy = false,
+    })
+    state.coverageLegacyPreferred = false
+    state.diagnostics.coverageRatio = coverage_ratio
+
+    local tiled_ok, tiled_palettes, tiled_palette_overflow, tiled_uploaded,
+        page_counts, page_palette_counts = serviceTiled(
+            state.lanes.tiled,
+            pages,
+            camera_pos,
+            current_time
+        )
+    local tiled_active = tiled_ok and shaderEnabled(state.lanes.tiled)
+    state.diagnostics.tiledBackendAvailable = state.lanes.tiled.shader ~= nil
+        and state.lanes.tiled.shaderLoadFailed ~= true
+
+    if tiled_active then
+        if laneActive(state.lanes.core) then
+            disableShader(state.lanes.core)
+        end
+        if laneActive(state.lanes.electric) then
+            disableShader(state.lanes.electric)
+        end
+        state.diagnostics.uploadHealthy = true
+        state.diagnostics.backend = "tiled_v11"
+        state.diagnostics.backendReason = #segments > LEGACY_SHADER_SEGMENTS
+                and "capacity"
+            or "primary"
+        state.diagnostics.tiledBackendActive = true
+        state.diagnostics.fallbackActive = false
+        state.diagnostics.paletteCount = tiled_palettes
+        state.diagnostics.paletteBackfilledSegments =
+            pack_stats.backfilledSegments or 0
+        state.diagnostics.page0Segments = page_counts[1] or 0
+        state.diagnostics.page1Segments = page_counts[2] or 0
+        state.diagnostics.page0Palettes = page_palette_counts[1] or 0
+        state.diagnostics.page1Palettes = page_palette_counts[2] or 0
+        state.diagnostics.estimatedScreenCoverage = coverage
+        state.diagnostics.estimatedTileReferences = tile_references
+        state.diagnostics.fullScreenBoundSegments = full_screen_bounds
+        local backfilled = pack_stats.backfilledSegments or 0
+        local primary_packed = math.max(0, #tiled_segments - backfilled)
+        local palette_culled = math.max(
+            0,
+            #segments - primary_packed
+        ) + math.max(0, #tiled_segments - tiled_uploaded)
+        local capacity_culled = math.max(
+            0,
+            state.diagnostics.eligibleSegments - #segments - backfilled
+        )
+        state.diagnostics.paletteOverflow = tiled_palette_overflow
+            or palette_culled > 0
+        updateCapacityDiagnostics(
+            active_count,
+            tiled_uploaded,
+            capacity_culled,
+            palette_culled
+        )
+    else
+        local fallback_segments = fallbackSelection(segments, remaining)
+        local core_segments, electric_segments = splitRenderLanes(
+            fallback_segments
+        )
+        local core_ok, core_palettes, core_palette_overflow, core_uploaded =
+            serviceLane(
+                state.lanes.core,
+                core_segments,
+                camera_pos,
+                current_time,
+                false,
+                projection
+            )
+        local electric_ok, electric_palettes, electric_palette_overflow,
+            electric_uploaded = serviceLane(
+                state.lanes.electric,
+                electric_segments,
+                camera_pos,
+                current_time,
+                true,
+                projection
+            )
+        local uploaded_count = core_uploaded + electric_uploaded
+        local palette_culled = 0
+        if core_ok then
+            palette_culled = palette_culled
+                + math.max(0, #core_segments - core_uploaded)
+        end
+        if electric_ok then
+            palette_culled = palette_culled
+                + math.max(0, #electric_segments - electric_uploaded)
+        end
+        state.diagnostics.uploadHealthy = core_ok and electric_ok
+        state.diagnostics.backend = "legacy_v6"
+        state.diagnostics.backendReason = "tiled_unavailable"
+        state.diagnostics.uploadedArrays = 0
+        state.diagnostics.tiledBackendActive = false
+        state.diagnostics.fallbackActive = true
+        state.diagnostics.paletteCount = core_palettes + electric_palettes
+        state.diagnostics.paletteOverflow = core_palette_overflow
+            or electric_palette_overflow
+        state.diagnostics.paletteBackfilledSegments = 0
+        state.diagnostics.page0Segments = uploaded_count
+        state.diagnostics.page1Segments = 0
+        state.diagnostics.page0Palettes = core_palettes + electric_palettes
+        state.diagnostics.page1Palettes = 0
+        state.diagnostics.estimatedScreenCoverage = coverage
+        state.diagnostics.estimatedTileReferences = tile_references
+        state.diagnostics.fullScreenBoundSegments = full_screen_bounds
+        updateCapacityDiagnostics(
+            active_count,
+            uploaded_count,
+            math.max(
+                0,
+                state.diagnostics.eligibleSegments - #fallback_segments
+            ),
+            palette_culled
+        )
+    end
+
+    -- Slot order only matters when something has to be left out. Otherwise a
+    -- stable order keeps page and palette assignment unchanged between frames.
+    state.selectionPressure = state.diagnostics.paletteOverflow == true
+        or (tonumber(state.diagnostics.culledByCapacity) or 0) > 0
 
     if state.diagnostics.paletteOverflow and not state.paletteOverflowLogged then
         state.paletteOverflowLogged = true
         log.warn(string.format(
-            "Beam palette capacity reached palettes=%d per lane; compatible appearances are approximated, incompatible feature classes are dropped",
-            MAX_SHADER_PALETTES
+            "Beam palette capacity reached renderedPalettes=%d per lane; closest appearances are reused",
+            PALETTES_PER_PAGE
         ))
     elseif not state.diagnostics.paletteOverflow then
         state.paletteOverflowLogged = false

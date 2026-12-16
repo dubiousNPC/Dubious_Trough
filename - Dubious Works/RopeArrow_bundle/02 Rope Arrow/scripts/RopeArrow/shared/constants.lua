@@ -114,6 +114,11 @@ local constants = {
     BODY_OFFSET_TELEPORT_CONFIRM_DISTANCE = 0.5,
     BODY_OFFSET_AUTHORITY_TOLERANCE = 2,
     BODY_OFFSET_CHECK_INTERVAL = 0.15,
+    -- After a plan that changed nothing (no adjustment, not blocked), the next
+    -- comes this much later while the climb goes on (2026-12-16: a moving
+    -- plan is ~180 queries; engine collision and the descent's own per-frame
+    -- corridor keep guarding in between).
+    BODY_OFFSET_CHECK_INTERVAL_SETTLED = 0.3,
     BODY_OFFSET_REACHED_TOLERANCE = 0.5,
     BODY_CLEARANCE_HALF_WIDTH = 48,
     BODY_CLEARANCE_HEIGHT = 160,

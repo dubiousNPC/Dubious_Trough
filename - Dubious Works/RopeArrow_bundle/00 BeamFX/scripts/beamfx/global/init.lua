@@ -25,6 +25,7 @@ local state = {
     baseMethods = nil,
     duplicateLogged = false,
     initialized = false,
+    initializationErrorLogged = false,
     providerEpoch = nil,
     epochSerial = 0,
     broker = nil,
@@ -201,6 +202,8 @@ local function capabilities()
         protocolVersion = constants.PROTOCOL_VERSION,
         shaderAbi = constants.SHADER_ABI,
         shaderResource = constants.SHADER_RESOURCE,
+        tiledShaderResource = constants.TILED_SHADER_RESOURCE,
+        electricShaderResource = constants.ELECTRIC_SHADER_RESOURCE,
         producerApiShape = constants.PRODUCER_API_SHAPE,
         styles = styles.names(),
         presets = authoring.presetNames(),
@@ -208,6 +211,7 @@ local function capabilities()
             "upsert",
             "emit",
             "upsertPath",
+            "replacePathPoints",
             "replaceSegments",
             "appendSegments",
             "renew",
@@ -217,7 +221,11 @@ local function capabilities()
             "release",
             "stats",
         },
-        convenienceMethods = { "emit", "upsertPath" },
+        convenienceMethods = {
+            "emit",
+            "upsertPath",
+            "replacePathPoints",
+        },
         longitudinalModes = { "solid", "travel", "pulse", "dash" },
         minPixelWidthStyles = { "filament" },
         plasmaFlowSpeed = {
@@ -231,6 +239,7 @@ local function capabilities()
             default = constants.DEFAULT_PLASMA_NOISE,
         },
         verlet = verlet.capabilities(),
+        advancedVerletModule = "scripts.beamfx.shared.verlet_advanced",
         surfaceMaterials = surfaceMaterials(),
         surface = {
             materials = surfaceMaterials(),
@@ -265,8 +274,12 @@ local function capabilities()
             style = "filament",
         },
         segmentCapacity = constants.SEGMENT_CAPACITY,
+        legacySegmentCapacity = constants.LEGACY_SEGMENT_CAPACITY,
+        segmentPageCapacity = constants.SEGMENT_PAGE_CAPACITY,
+        segmentPageCount = constants.SEGMENT_PAGE_COUNT,
         paletteCapacity = constants.PALETTE_CAPACITY,
-        paletteCapacityPerLane = constants.PALETTE_CAPACITY,
+        tiledPaletteCapacity = constants.TILED_PALETTE_CAPACITY,
+        palettesPerPage = constants.PALETTES_PER_PAGE,
         lifecycleModes = { "transient", "persistent" },
         audienceModes = { "same_space" },
         spaceFiltering = true,
@@ -298,12 +311,15 @@ local function capabilities()
             segmentDefaults = true,
             producerEmit = true,
             producerPaths = true,
+            producerPathPointReplacement = true,
+            tiledCompositor = true,
+            conservativeViewportCulling = true,
             verletChains = true,
+            advancedVerletChains = true,
             structuredErrorDetails = true,
         },
         quotas = quotas,
         fairness = {
-            scope = "segment_selection",
             capacity = constants.FAIRNESS_CAPACITY,
             maxPublicServiceWindowFrames =
                 constants.serviceWindowFrames(
@@ -312,7 +328,7 @@ local function capabilities()
             temporaryBridgeProducerGroups = 0,
             maxServiceWindowFrames =
                 constants.FAIRNESS_MAX_SERVICE_WINDOW_FRAMES,
-            serviceWindowFormula = "ceil(P / 64)",
+            serviceWindowFormula = "ceil(P / 128)",
         },
     }
 end
@@ -685,9 +701,24 @@ local function initializePrimary()
         return false
     end
 
-    local broker_module = require("scripts.beamfx.global.broker")
-    local registry_module = require("scripts.beamfx.global.producer_registry")
-    local viewer_sync_module = require("scripts.beamfx.global.viewer_sync")
+    local ok_modules, broker_module, registry_module,
+        viewer_sync_module = pcall(function()
+            return require("scripts.beamfx.global.broker"),
+                require("scripts.beamfx.global.producer_registry"),
+                require("scripts.beamfx.global.viewer_sync")
+        end)
+    if not ok_modules then
+        state.nextInitializationRetryAt =
+            current_real_time + PROVIDER_RETRY_SECONDS
+        if not state.initializationErrorLogged then
+            state.initializationErrorLogged = true
+            log.error(string.format(
+                "BeamFX provider modules failed to load err=%s",
+                tostring(broker_module)
+            ))
+        end
+        return false
+    end
 
     local epoch = freshEpoch()
     local broker_instance, err = broker_module.new({
@@ -744,6 +775,7 @@ local function initializePrimary()
     state.registry = registry_instance
     state.viewerSync = viewer_sync_instance
     state.initialized = true
+    state.initializationErrorLogged = false
     state.nextInitializationRetryAt = 0
 
     for _, viewer in ipairs(state.pendingPlayers) do
@@ -870,10 +902,6 @@ local function onInterfaceOverride(base_interface)
     end
 end
 
----@class openmw.interfaces
----@field BeamFX? BeamFX.Interface
-
----@class BeamFX.Interface
 local public_interface = {
     apiMajor = constants.API_MAJOR,
     apiMinor = constants.API_MINOR,
@@ -927,7 +955,7 @@ function public_interface.registerProducer(spec)
         end
         return nil, "duplicate_provider"
     end
-    if not state.initialized or state.registry == nil then
+    if not state.initialized or state.registry == nil or state.pendingResetReason ~= nil then
         return nil, "provider_reset"
     end
     return state.registry:registerProducer(spec)

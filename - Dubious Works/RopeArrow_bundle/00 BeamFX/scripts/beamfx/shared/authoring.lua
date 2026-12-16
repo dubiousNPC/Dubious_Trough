@@ -390,6 +390,10 @@ local function normalizedPoints(value, path)
     return result
 end
 
+function authoring.expandPathPoints(value, path)
+    return normalizedPoints(value, path or "points")
+end
+
 local function distance(left, right)
     local x = right.x - left.x
     local y = right.y - left.y
@@ -652,6 +656,7 @@ local function expandPath(value, emit)
     }
 
     local cumulative_offset = 0
+    local automatic_loop_length = false
     for index = 1, #points - 1 do
         local segment
         segment, err, detail = expandSegment({
@@ -663,7 +668,8 @@ local function expandPath(value, emit)
         end
 
         local longitudinal = segment.longitudinal
-        if longitudinal == nil then
+        -- nil and false both mean solid, exactly as in the canonical schema.
+        if longitudinal == nil or longitudinal == false then
             longitudinal = { mode = "solid" }
         elseif type(longitudinal) ~= "table" then
             return invalid(
@@ -685,17 +691,25 @@ local function expandPath(value, emit)
             )
         end
         longitudinal.pathOffset = base_offset + cumulative_offset
-        if longitudinal.mode == "travel"
+        local longitudinal_mode = rawget(longitudinal, "mode")
+        if type(longitudinal_mode) == "string" then
+            longitudinal_mode = longitudinal_mode:lower()
+        end
+        if longitudinal_mode == "travel"
             and longitudinal.loop == true
             and longitudinal.loopLength == nil
         then
             longitudinal.loopLength = total_length
+            automatic_loop_length = true
         end
         segment.longitudinal = longitudinal
         result.segments[index] = segment
         cumulative_offset = cumulative_offset + lengths[index]
     end
-    return result
+    return result, nil, nil, {
+        pointCount = #points,
+        automaticLoopLength = automatic_loop_length,
+    }
 end
 
 function authoring.expandEmitSpec(value)
