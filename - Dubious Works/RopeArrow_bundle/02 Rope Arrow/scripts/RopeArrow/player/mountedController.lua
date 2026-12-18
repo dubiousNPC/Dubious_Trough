@@ -367,8 +367,11 @@ function Controller.new(dependencies)
     end
 
     local function driveNativeTraversal(direction, magnitude, facing_direction, travel_sign, correction, route)
+        -- Full body's root motion travels only forward (climb_core): face up
+        -- to climb, down to descend.
         local steering = { pitchSide = mountState.traversalPitchSide or 1,
-            correction = correction, route = route }
+            correction = correction, route = route,
+            forwardOnly = presentation.rootMotion ~= nil and presentation.rootMotion() or nil }
         local facing = discovery.copyPoint(facing_direction)
         local facing_length = facing and math.sqrt(facing.x * facing.x + facing.y * facing.y)
         if facing == nil or not finiteNumber(facing_length) or facing_length <= 1e-6 then
@@ -775,6 +778,14 @@ function Controller.new(dependencies)
             return true
         end
         local mode = cameraModes
+        -- First person keeps its own view (2026-12-17): the climbing clips have
+        -- first-person versions, so no switch to the orbit camera. Only a
+        -- third-person climb uses it. The actual mode decides: a load arrives
+        -- in third person whatever mode it saved.
+        if mode ~= nil and camera.getMode() == mode.FirstPerson then
+            bump("cameraFirstPersonKept")
+            return true
+        end
         local current_position = playerPosition()
         local camera_position = cameraPoint(camera.getPosition)
         local tracked_position = cameraPoint(camera.getTrackedPosition)

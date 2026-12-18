@@ -1,3 +1,0 @@
-# Optional visual-only Verlet collision fixture. Do not enable for normal play.
-GLOBAL: examples/verlet_collision/global.lua
-PLAYER: examples/verlet_collision/player.lua

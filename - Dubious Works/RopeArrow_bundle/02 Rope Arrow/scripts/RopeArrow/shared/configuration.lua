@@ -88,7 +88,7 @@ configuration.GROUPS = {
         description = "animation_group_description",
         order = 4,
         settings = {
-            { key = "animationProfile", items = { "off", "hybrid", "full_body" }, default = "hybrid" },
+            { key = "animationProfile", items = { "off", "hybrid", "full_body" }, default = "full_body" },
             { key = "ascentAnimation", items = { "ascent_1", "ascent_2" }, default = "ascent_1" },
             -- F2 stage 2 (O12): Full body's mantle finishes at this speed, or
             -- at the climb's when that is faster. PLAYER's alone.

@@ -7,30 +7,48 @@
 -- scripts/RopeArrow/player/climbAnimation.lua, owns every engine call.
 local ClimbPresentation = {}
 
--- The groups the derived KFs define (tools/derive_rope_clips.py), lowercase:
--- playback lowercases its name, but cancel, setSpeed and isPlaying match it
--- exactly (revision 1, section 6).
-ClimbPresentation.GROUPS = { idle = "ra_rope_idle", down = "ra_rope_down", up = "ra_rope_up",
-    up2 = "ra_rope_up2" }
-ClimbPresentation.ASCENT_GROUPS = { ascent_1 = "ra_rope_up", ascent_2 = "ra_rope_up2" }
+-- The rope groups (animations/<skeleton>/xRopeArrowCLIMB.kf, the tweaked
+-- Parkourwind [pw] climb with root motion), lowercase: playback lowercases its
+-- name, but cancel, setSpeed and isPlaying match it exactly (revision 1,
+-- section 6). FLOW's xParkourwind2CLIMB.kf defines the same names without root
+-- motion; the engine takes a group from the last source it added, and it adds a
+-- folder's KFs in sorted lowercase order, so xropearrowclimb.kf wins.
+ClimbPresentation.GROUPS = { idle = "pwropeidle", down = "pwropedwn", up = "pwropeup", up2 = "pwropeup2" }
+ClimbPresentation.ASCENT_GROUPS = { ascent_1 = "pwropeup", ascent_2 = "pwropeup2" }
 -- Every rope group we own; a grab needs only idle, down and its selected ascent.
-ClimbPresentation.OWNED_GROUPS = { "ra_rope_idle", "ra_rope_down", "ra_rope_up", "ra_rope_up2" }
+ClimbPresentation.OWNED_GROUPS = { "pwropeidle", "pwropedwn", "pwropeup", "pwropeup2" }
+-- The moving loops' root motion, measured on Bip01 (kfmotion, 2026-12-17):
+-- forward (+Y) travel per loop and the loop's length (loop start to loop
+-- stop), the third-person clips'. The engine moves a body whose legs such a
+-- clip owns at travel / loop x its rate, and turns that travel toward the
+-- movement state's direction, never against it: a backward command still
+-- carries the clip forward. The first-person clips have no root motion.
+ClimbPresentation.ROOT_TRAVEL = { pwropeup = 199.8, pwropeup2 = 199.9, pwropedwn = 199.8 }
+ClimbPresentation.ROOT_LOOP = { pwropeup = 1.967, pwropeup2 = 2.333, pwropedwn = 1.933 }
+function ClimbPresentation.rootSpeed(group)
+    local travel, loop = ClimbPresentation.ROOT_TRAVEL[group], ClimbPresentation.ROOT_LOOP[group]
+    if travel == nil or loop == nil then return nil end
+    return travel / loop
+end
 -- Stage 2's groups (R6.6, R7.5, O14): the three mantle clips, 0.4 s one-shots
 -- of which a mantle plays one at random, and the ledge hang, a loop played at
 -- Parkourwind's 0.7 (its playerAnim.lua:26-32). They are checked apart from
 -- the rope's: without them only M2 is off.
-ClimbPresentation.MANTLE_CLIPS = { "ra_mantle1", "ra_mantle2", "ra_mantle3" }
-ClimbPresentation.LEDGE_HANG = "ra_ledge_hang"
+-- Parkourwind's own mantle and wall hang (xParkourwind2MANTLE2.kf, the same
+-- file FLOW ships), which FLOW also plays.
+ClimbPresentation.MANTLE_CLIPS = { "pwmantle1", "pwmantle2", "pwmantle3" }
+ClimbPresentation.LEDGE_HANG = "pwwallhangidle"
 ClimbPresentation.LEDGE_HANG_RATE = 0.7
-ClimbPresentation.MANTLE_GROUPS = { "ra_mantle1", "ra_mantle2", "ra_mantle3", "ra_ledge_hang" }
--- The start-up sweep cancels every owned group (revision 1, section 6; R6.6).
+ClimbPresentation.MANTLE_GROUPS = { "pwmantle1", "pwmantle2", "pwmantle3", "pwwallhangidle" }
+-- The start-up sweep cancels the rope groups (revision 1, section 6; R6.6).
+-- Not the mantle groups: FLOW plays them, and a sweep must not end its moves.
 ClimbPresentation.SWEPT_GROUPS = {}
 local OWNED = {}
 for _, list in ipairs({ ClimbPresentation.OWNED_GROUPS, ClimbPresentation.MANTLE_GROUPS }) do
-    for _, group in ipairs(list) do
-        OWNED[group] = true
-        ClimbPresentation.SWEPT_GROUPS[#ClimbPresentation.SWEPT_GROUPS + 1] = group
-    end
+    for _, group in ipairs(list) do OWNED[group] = true end
+end
+for _, group in ipairs(ClimbPresentation.OWNED_GROUPS) do
+    ClimbPresentation.SWEPT_GROUPS[#ClimbPresentation.SWEPT_GROUPS + 1] = group
 end
 ClimbPresentation.MANTLE_GROUP = {}
 for _, group in ipairs(ClimbPresentation.MANTLE_GROUPS) do ClimbPresentation.MANTLE_GROUP[group] = true end
@@ -58,7 +76,7 @@ ClimbPresentation.BONES = { "LowerBody", "Torso", "LeftArm", "RightArm" }
 
 -- The "Animation profile" choice (R2.11). Off is today's presentation.
 ClimbPresentation.PROFILE_ITEMS = { "off", "hybrid", "full_body" }
-ClimbPresentation.DEFAULT_PROFILE = "hybrid"
+ClimbPresentation.DEFAULT_PROFILE = "full_body"
 -- Priorities by animation.PRIORITY name, per bone group, with mask All.
 -- Hybrid (revision 1, section 2): LowerBody at Jump wins over idle (Default),
 -- yields to movement (5) while travelling and to hits (6); the arms stay at
@@ -71,6 +89,18 @@ ClimbPresentation.PROFILES = {
     hybrid = { LowerBody = "Jump", Torso = "Block", LeftArm = "Block", RightArm = "Block" },
     full_body = { LowerBody = "Weapon", Torso = "Block", LeftArm = "Block", RightArm = "Block" },
 }
+
+-- Which priorities a clip plays with (2026-12-17). Full body gives the legs
+-- and the root only to a moving loop with root motion, in a third-person
+-- view: that clip then sets the speed. Every other clip (the idle, the ledge
+-- hang, the mantle's, any clip in first person, whose clips have no root
+-- motion) keeps the legs below Movement as Hybrid does, so an orbit, a
+-- mantle's finish or a first-person climb moves on the engine's walk.
+function ClimbPresentation.clipProfile(profile, clip, firstPerson)
+    if profile ~= "full_body" then return profile end
+    if not firstPerson and clip ~= nil and ClimbPresentation.ROOT_TRAVEL[clip] ~= nil then return "full_body" end
+    return "hybrid"
+end
 
 function ClimbPresentation.validProfile(profile)
     for _, item in ipairs(ClimbPresentation.PROFILE_ITEMS) do
@@ -183,18 +213,25 @@ function ClimbPresentation.assess(owners, profile, owned, ownedPlaying)
     return "absent"
 end
 
--- Climbing up (R3.4, O6): rate = v x T / D, with D about 145 units of climb
--- per visual cycle, no floor, and a ceiling of 1.0. The owner's 0.60 to 0.75
--- at about 99 units/s gives 132 to 165 per cycle; 145 is central, not a
--- measured stride.
-ClimbPresentation.ASCENT_DISTANCE_PER_CYCLE = 145
+-- Climbing up without root motion (R3.4, O6): the clip at the body's speed
+-- over the clip's own stride (its root travel per loop), no floor, and a
+-- ceiling of 1.0.
 ClimbPresentation.ASCENT_RATE_CEILING = 1
-function ClimbPresentation.ascentRate(speed, cycleSeconds)
+function ClimbPresentation.ascentRate(speed, clip)
     if not (speed > 0) then return 0 end
-    return math.min(ClimbPresentation.ASCENT_RATE_CEILING,
-        speed * cycleSeconds / ClimbPresentation.ASCENT_DISTANCE_PER_CYCLE)
+    local stride = ClimbPresentation.rootSpeed(clip)
+    if stride == nil then return 0 end
+    return math.min(ClimbPresentation.ASCENT_RATE_CEILING, speed / stride)
 end
--- Climbing down plays at 1 in Full body; Hybrid holds the pose (revision 1,
+-- A root-motion clip's rate (2026-12-17): the commanded speed over the clip's
+-- root speed, with no ceiling, since this rate is the body's speed. It comes
+-- from the command, never from the observed travel, which it sets.
+function ClimbPresentation.rootMotionRate(speed, clip)
+    local stride = ClimbPresentation.rootSpeed(clip)
+    if stride == nil or not (speed > 0) then return 0 end
+    return speed / stride
+end
+-- Climbing down without root motion: Hybrid holds the pose (revision 1,
 -- section 5; R3.4).
 function ClimbPresentation.descentRate(profile)
     return profile == "full_body" and 1 or 0
@@ -251,6 +288,6 @@ function ClimbPresentation.newFallbackWindow()
 end
 
 ClimbPresentation.FALLBACK_MESSAGE = "Full-body climbing stopped making progress, so Rope Arrow switched to Hybrid."
-    .. " Check OpenMW's 'Player movement ignores animation' (Launcher > Settings > Visuals > Animations)."
+    .. " The climbing animations' root motion may be missing or overridden by another mod."
 
 return ClimbPresentation

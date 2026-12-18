@@ -1519,6 +1519,11 @@ local presentation = ClimbAnimation.new({
     -- The "Animation profile" choice, read at each grab.
     selectedProfile = function() return choices.animationProfile end,
     selectedAscent = function() return choices.ascentAnimation end,
+    -- The climb keeps a first-person view (2026-12-17); its clips have no root motion.
+    firstPerson = (function()
+        local camera = require("openmw.camera")
+        return function() return camera.getMode() == camera.MODE.FirstPerson end
+    end)(),
     attachedGeneration = function() return mounted.attachedGeneration() end,
 })
 mounted = require("scripts.RopeArrow.player.mountedController").new({

@@ -97,24 +97,25 @@ highlightWidth_description: >
 
 animation_group_name: Climbing animation
 animation_group_description: >
-  How your character is animated on a rope, as the climbing camera shows it.
+  How your character is animated on a rope, in first or third person.
   Changes apply the next time you grab a rope. Every profile needs OpenMW's
   "Use Additional Animation Sources" (Launcher > Settings > Visuals >
   Animations); without it there is no climbing animation.
 animationProfile_name: Animation profile
 animationProfile_description: >
-  Hybrid: the rope pose, with the legs walking while you climb; it works with
-  OpenMW's default settings. Full body: the rope pose and the climbing moves
-  throughout; it needs OpenMW's "Player movement ignores animation" (Launcher >
-  Settings > Visuals > Animations). Without that setting the climb stalls, and
-  Rope Arrow switches to Hybrid with a message until you change this choice.
-  Off: no climbing animation. Default: Hybrid.
+  Full body: the rope pose and the climbing moves throughout; the climbing
+  animations move your character, at your climbing speeds, with OpenMW's
+  "Player movement ignores animation" on or off. In first person, and while
+  circling the rope or finishing a mantle, the legs walk as in Hybrid. Hybrid:
+  the rope pose, with the legs walking while you climb. Off: no climbing
+  animation. Default: Full body.
 hybrid: Hybrid
 full_body: Full body
 ascentAnimation_name: Climbing up animation
 ascentAnimation_description: >
   Choose between the two rope ascent animations. Both use your climbing speed
-  to set their pace. Applies the next time you grab a rope. Default: Ascent 1.
+  to set their pace. First person has only Ascent 1. Applies the next time you
+  grab a rope. Default: Ascent 1.
 ascent_1: Ascent 1
 ascent_2: Ascent 2
 mantleFinishSpeed_name: Mantle finish speed

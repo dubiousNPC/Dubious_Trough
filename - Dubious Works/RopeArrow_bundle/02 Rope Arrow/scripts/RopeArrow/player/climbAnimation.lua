@@ -49,6 +49,9 @@ function ClimbAnimation.new(dependencies)
     -- The attachment generation while a rope is held, else nil; notices are
     -- hints received during an attachment (R4.3).
     local attachedGeneration = dependencies.attachedGeneration
+    -- Whether the view is first person (2026-12-17: the climb keeps it; the
+    -- first-person clips have no root motion). Tests pass their own.
+    local firstPerson = dependencies.firstPerson or function() return false end
 
     local priorities = {}
     for name, profile in pairs(ClimbPresentation.PROFILES) do
@@ -228,9 +231,14 @@ function ClimbAnimation.new(dependencies)
     -- Plays a clip at a rate from a phase, and checks that it plays: a request
     -- a handler skipped, or one that was evicted at once, is a failed
     -- acquisition, never retried (revision 1, section 6; R5.2).
+    -- The profile a clip plays and is judged by (ClimbPresentation.clipProfile).
+    local function clipProfileOf(current, clip)
+        return ClimbPresentation.clipProfile(current.profile, clip, firstPerson())
+    end
+
     local function play(current, clip, rate, phase)
         if phase >= 1 - 1e-6 or phase < 0 then phase = 0 end -- start point 1 can stop the clip
-        I.AnimationController.playBlendedAnimation(clip, { priority = priorities[current.profile],
+        I.AnimationController.playBlendedAnimation(clip, { priority = priorities[clipProfileOf(current, clip)],
             blendMask = animation.BLEND_MASK.All, loops = LOOPS, forceLoop = true, autoDisable = false,
             speed = rate, startPoint = phase })
         current.clip, current.rate, current.phase = clip, rate, phase
@@ -254,6 +262,13 @@ function ClimbAnimation.new(dependencies)
 
     local function checkAssets(current)
         current.assetsChecked = true
+        -- The first-person set has one ascent (pwropeup): Ascent 2 climbs on it there.
+        if current.upClip ~= GROUPS.up and not animation.hasGroup(self, current.upClip)
+            and animation.hasGroup(self, GROUPS.up) then
+            print(string.format("Rope Arrow: %s is missing in this view, so climbing up plays %s.",
+                current.upClip, GROUPS.up))
+            current.upClip = GROUPS.up
+        end
         for _, group in ipairs({ GROUPS.idle, GROUPS.down, current.upClip }) do
             if not animation.hasGroup(self, group) then
                 suppress(current, "missing", group)
@@ -276,7 +291,7 @@ function ClimbAnimation.new(dependencies)
     -- answers nil (animationbindings.cpp:162-167), which is the acquisition's
     -- check. A skipped request is a failed acquisition, never retried.
     local function playOneShot(current, clip, rate, progress)
-        I.AnimationController.playBlendedAnimation(clip, { priority = priorities[current.profile],
+        I.AnimationController.playBlendedAnimation(clip, { priority = priorities[clipProfileOf(current, clip)],
             blendMask = animation.BLEND_MASK.All, loops = 0, forceLoop = false, autoDisable = false,
             speed = rate, startPoint = progress })
         current.clip, current.rate, current.oneShot = clip, rate, true
@@ -394,16 +409,30 @@ function ClimbAnimation.new(dependencies)
     local function decide(current, intent, command, now, profile)
         if intent == nil then return GROUPS.idle, 1 end
         local clip = intent == "climb" and current.upClip or GROUPS.down
+        profile = clipProfileOf(current, clip)
+        if profile == "full_body" then
+            -- Root motion (2026-12-17): the clip moves the body, so its rate is
+            -- the commanded speed's, never the observed travel's, which it sets.
+            if command ~= nil and command.direction == intent then
+                current.lastProgressAt = now
+                return clip, ClimbPresentation.rootMotionRate(command.expected, clip)
+            end
+            if current.clip ~= nil and current.clip ~= GROUPS.idle
+                and now - (current.lastProgressAt or current.episodeAt) <= ClimbPresentation.SHORT_HOLD_GRACE then
+                return current.clip, 0 -- a short hold freezes the phase
+            end
+            return GROUPS.idle, 1
+        end
         local speed, observed = windowSpeed(current, intent)
         if speed > ClimbPresentation.PROGRESS_SPEED then
             current.lastProgressAt = now
-            if clip == current.upClip then return clip, ClimbPresentation.ascentRate(speed, current.durations[clip]) end
+            if clip == current.upClip then return clip, ClimbPresentation.ascentRate(speed, clip) end
             return clip, ClimbPresentation.descentRate(profile)
         end
         if not observed and command ~= nil and command.direction == intent
             and now - current.episodeAt <= ClimbPresentation.PROVISIONAL_TIME then
             if clip == current.upClip then
-                return clip, ClimbPresentation.ascentRate(command.expected, current.durations[clip])
+                return clip, ClimbPresentation.ascentRate(command.expected, clip)
             end
             return clip, ClimbPresentation.descentRate(profile)
         end
@@ -446,7 +475,11 @@ function ClimbAnimation.new(dependencies)
             or nil
         if stage == "outward" then return GROUPS.idle, 1, false end
         if stage == "approach" then
-            return current.upClip, ClimbPresentation.ascentRate(speed, current.durations[current.upClip]), false
+            local up = current.upClip
+            if clipProfileOf(current, up) == "full_body" then
+                return up, ClimbPresentation.rootMotionRate(speed, up), false
+            end
+            return up, ClimbPresentation.ascentRate(speed, up), false
         end
         if stage == "hang" then return LEDGE_HANG, ClimbPresentation.LEDGE_HANG_RATE, false end
         if stage == "finish" then
@@ -500,7 +533,8 @@ function ClimbAnimation.new(dependencies)
             playing = animation.isPlaying(self, current.clip)
         end
         -- A held clip is judged as a playing one: its last pose must show.
-        local verdict, bone, group = ClimbPresentation.assess(owners, current.profile, current.clip, playing)
+        local verdict, bone, group = ClimbPresentation.assess(owners, clipProfileOf(current, current.clip),
+            current.clip, playing)
         current.verdict = verdict
         if verdict == "conflict" then
             suppress(current, "conflict", string.format("%s is played by %s", bone, tostring(group)))
@@ -663,7 +697,8 @@ function ClimbAnimation.new(dependencies)
         local owners = current.owners
         for _, bone in ipairs(BONES) do owners[bone] = animation.getActiveGroup(self, animation.BONE_GROUP[bone]) end
         local playing = current.clip ~= nil and animation.isPlaying(self, current.clip)
-        local verdict, bone, group = ClimbPresentation.assess(owners, current.profile, current.clip, playing)
+        local verdict, bone, group = ClimbPresentation.assess(owners, clipProfileOf(current, current.clip),
+            current.clip, playing)
         current.verdict = verdict
         local lowerOwned = current.clip ~= nil and owners.LowerBody == current.clip
 
@@ -803,12 +838,21 @@ function ClimbAnimation.new(dependencies)
         return true
     end
 
+    -- Whether this frame's climbing travel comes from a clip's root motion
+    -- (Full body in a third-person view): the controller then climbs and
+    -- descends only forward, facing up or down (climb_core's forwardOnly).
+    function presenter.rootMotion()
+        local current = presenter.current
+        return current ~= nil and not current.suppressed and current.profile == "full_body" and not firstPerson()
+    end
+
     function presenter.status()
         local current = presenter.current
         local owners = {}
         if current ~= nil then for bone, group in pairs(current.owners) do owners[bone] = group end end
         return {
             profile = current and current.profile, selected = current and current.selected,
+            firstPerson = firstPerson(), rootMotion = presenter.rootMotion(),
             ascentClip = current and current.upClip,
             clip = current and current.clip, rate = current and current.rate, phase = current and current.phase,
             suppressed = current and current.suppressed, credits = current and current.credits,

@@ -18,7 +18,12 @@
 --   traversalFrame(yaw, pitch, direction, facing, magnitude, travelSign, steering, tolerance)
 -- A climber for simple paths:
 --   Climb.new{ path = fn(s) -> point, tangent; length; speeds = { up, down };
---              tolerance; blocked = fn(position, travel, s) -> reason|nil (optional) }
+--              tolerance; blocked = fn(position, travel, s) -> reason|nil (optional);
+--              forwardOnly (optional) }
+--   forwardOnly: always travel forward, facing up to climb and down to
+--   descend. For a climb whose speed comes from a forward root-motion clip:
+--   the engine turns root motion toward the movement animation's direction,
+--   so walking backward would carry a forward clip up, not down.
 --   climb:step(dt, input, actor) -> { controls, arclength, blocked, aligned, moving }
 --     input  { vertical = -1..1 }   (+1 climbs toward s = 0)
 --     actor  { position, yaw, pitch, nativeSpeed, facing (horizontal, optional) }
@@ -143,6 +148,12 @@ end
 -- CLIMB_VERTICAL_SIDE_ERROR. steering.pitchSide is +1 to look up and -1 to look
 -- down; the result returns the side used. Callers start at +1: a kink's lean is
 -- noise, and looking up keeps climbing forward and descending backward.
+-- steering.forwardOnly (Rope Arrow's root-motion climb, 2026-12-17): the
+-- engine carries a forward root-motion clip along the pitched facing whatever
+-- the command's sign, so a backward command would reverse the vertical travel.
+-- The pitch side is then the travel's (up to climb, down to descend), the
+-- movement never negative, and a correction or lean behind the facing is
+-- dropped for that frame (vertical travel only) instead of flipping the side.
 function Core.nativeTraversalControls(direction, facing, magnitude, travel_sign, steering)
     direction, facing = copyPoint(direction), copyPoint(facing)
     if direction == nil or facing == nil or not finiteNumber(magnitude)
@@ -175,7 +186,19 @@ function Core.nativeTraversalControls(direction, facing, magnitude, travel_sign,
         then
             return nil, "invalid_native_traversal"
         end
-        if math.abs(forward) > C.CLIMB_VERTICAL_LEAN * math.sqrt(forward^2 + z^2) then
+        if steering.forwardOnly == true then
+            pitch_side = travel_sign
+            if math.abs(forward) <= C.CLIMB_VERTICAL_LEAN * math.sqrt(forward^2 + z^2) then
+                local drift = correction.x * fx + correction.y * fy
+                forward = forward + drift / C.CLIMB_ENGINE_LOOKAHEAD
+            end
+            if forward < 0 then forward = 0 end
+            -- Steering never commands more than the requested speed.
+            local steered_length = math.sqrt(forward^2 + side^2 + z^2)
+            if steered_length > 1 then
+                forward, side, z = forward / steered_length, side / steered_length, z / steered_length
+            end
+        elseif math.abs(forward) > C.CLIMB_VERTICAL_LEAN * math.sqrt(forward^2 + z^2) then
             pitch_side = (forward > 0 and 1 or -1) * travel_sign
         else
             local held = pitch_side * travel_sign
@@ -313,6 +336,7 @@ function Climb.new(options)
         minS = options.minS or 0,
         tolerance = options.tolerance or C.CLIMB_ENGINE_ALIGNMENT_TOLERANCE,
         blocked = options.blocked,
+        forwardOnly = options.forwardOnly == true,
         pitchSide = 1,
         arclength = nil,
     }, Climb)
@@ -358,6 +382,10 @@ function Climb:step(dt, input, actor)
     end
     -- Travel along the path: up is toward s = 0, against the tangent.
     local travel_sign = vertical > 0 and 1 or -1
+    if self.forwardOnly and vertical ~= 0 then
+        -- movement = pitchSide * travel_sign * ...: positive, i.e. forward.
+        self.pitchSide = travel_sign
+    end
     local blocked
     if vertical > 0 and s <= self.minS + 0.5 then blocked = "top"
     elseif vertical < 0 and s >= self.length - 0.5 then blocked = "bottom" end

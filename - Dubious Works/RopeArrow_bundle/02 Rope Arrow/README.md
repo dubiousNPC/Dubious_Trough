@@ -422,6 +422,14 @@ Parkourwind KFs: `pwmantle1` to `pwmantle3` are renamed `ra_mantle1` to
 given for the rope clips covers these clips is being confirmed with
 DubiousNPC (O17, #17); until it is, they are not distributed.
 
+**Root-motion climbing (2026-12-17).** The rope now plays Parkourwind's own `[pw]` groups from the owner's tweaked climb, which carries root motion, in place of the `ra_` set:
+
+- `animations/<skeleton>/xRopeArrowCLIMB.kf` (`xRopeArrowCLIMBkna.kf` for beasts) holds `pwropeidle`, `pwropedwn`, `pwropeup` and `pwropeup2`. Each moving loop advances `Bip01` about 200 units forward per loop (up 1.967 s, up2 2.333 s, down 1.933 s). The ladder groups' text keys are dropped, so FLOW's ladder keeps FLOW's own clips. The file name sorts after FLOW's `xParkourwind2CLIMB.kf`, whose `pwrope*` groups have no root motion: the engine takes a group from the last KF it added, and it adds a folder's KFs in sorted order.
+- The mantle and ledge hang play `pwmantle1` to `pwmantle3` and `pwwallhangidle` from `xParkourwind2MANTLE2.kf`, the same file FLOW ships. The start-up sweep no longer cancels them, since FLOW plays them too.
+- **Full body** (now the default) gives the legs and the root to the moving loop in a third-person view, at the climbing speed divided by the loop's root speed, so the clip moves the body with or without OpenMW's "Player movement ignores animation". The climb then travels only forward, facing up to climb and down to descend (`climb_core`'s forward-only steering): the engine carries a forward clip forward whatever the command's sign. The idle, the ledge hang, the mantle's clips and every first-person clip keep the legs below Movement, as Hybrid does, so circling the rope, a mantle's finish and a first-person climb move on the engine's walk.
+- A first-person grab keeps first person: no switch to the orbit camera. Third person still uses it. In first person, Ascent 2 plays Ascent 1 (the first-person set has only `pwropeup`).
+- `RopeArrow_rope.kf` and `RopeArrow_rope_kna.kf` (the `ra_` set) are no longer used.
+
 AnimRefresh is retired from Rope Arrow (design 6.6, 2026-12-11): a model rebuild is seen through `I.AnimationController`'s playBlended handlers (`presenter.watchRebuilds`), as FLOW v1.3e and Hookshot's beta do, and the unused AnimRefresh subscription is removed. Rope Arrow no longer ships or loads it.
 
 ## September 21 audit implementation

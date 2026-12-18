@@ -1,2 +1,0 @@
-# Optional BeamFX Verlet smoke-test fixture. Do not enable for normal play.
-GLOBAL: examples/verlet_tether/global.lua
