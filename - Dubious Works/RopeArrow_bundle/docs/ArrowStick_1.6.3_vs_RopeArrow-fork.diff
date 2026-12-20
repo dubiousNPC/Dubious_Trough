@@ -1,0 +1,1658 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d7e6068..581f452 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,32 @@
+ # Arrow Stick (OpenMW)
+ 
++## Unreleased
++
++- Registered shots log each step as "Arrow Stick:" lines in openmw.log: the
++  release, the impact or why none qualified (with what each ray hit), and the
++  placement or why it was refused (davurphy/rope-arrow#49). Ordinary arrows
++  log nothing, and no behavior changes.
++- A registered shot's placement request and its `ArrowStick_AnchorPlaced_v1`
++  event carry `rayOrigin`, the point the impact rays started from (the
++  camera). It is optional, so the schemas stay at 1. Rope Arrow uses it to
++  check a new rope along the arrow's line (davurphy/rope-arrow#49).
++
++- Added an off-by-default, per-record PLAYER render-impact prototype for
++  registered arrows. Selected position/normal/object/distance stay coherent
++  through delayed placement; objectless surfaces need a HeightMap witness.
++  Actor rejection and schema-1 timer compatibility remain. The user confirmed
++  the arrow-impact behavior works in OpenMW on 2026-09-26. Detailed foliage and
++  native projectile continuation results have not been recorded.
++
++- Added a versioned anchor-provider registration interface in both GLOBAL and
++  PLAYER contexts.
++- Registered ammunition uses isolated per-shot state, strict agreeing
++  rendering/physical impacts, static-or-terrain filtering, reliable delayed
++  placement, and the `ArrowStick_AnchorPlaced_v1` event.
++- Registered records can bypass ordinary stick chance and Arrow Stick despawn
++  ownership. Unregistered projectile behavior and `ArrowStick_ArrowPlaced`
++  remain backward compatible.
++
+ ## 1.6.3
+ 
+ - Changed Stick Chance setting description
+diff --git a/README.md b/README.md
+index 16c758a..cec533f 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,20 @@ Has an [Impact Effects](https://www.nexusmods.com/morrowind/mods/55508) integrat
+ 
+ Soft incompatibility with [Improved Thrown Weapon Projectiles](https://www.nexusmods.com/morrowind/mods/44763) - some thrown weapons might stick backwards.
+ 
++## Integration API in this vendored build
++
++This BeamFX repository copy adds an `ArrowStickAnchorProvider_v1` registration
++interface in GLOBAL and PLAYER contexts for specialized ammunition such as the
++Rope Arrow. Only registered records enter the strict static/terrain anchor
++path; ordinary arrows, bolts, and thrown weapons retain the original firing,
++chance, material, event, and despawn behavior. The modification is recorded in
++the changelog and documented in the BeamFX repository's Rope Arrow docs.
++
++An opt-in PLAYER-only render-impact prototype is available per registered
++record. It selects the first eligible visual/physical surface and keeps the
++actor veto; defaults and ordinary shots retain their existing behavior. See
++[controls, limits and pending runtime checks](../Rope%20Arrow/docs/RENDER_IMPACT_PROTOTYPE.md).
++
+ ## Credits
+ 
+ **DaisyHasACat** - Original author, created the bulk of the project  
+diff --git a/scripts/ArrowStick/anchorProvider.lua b/scripts/ArrowStick/anchorProvider.lua
+new file mode 100644
+index 0000000..7327130
+--- /dev/null
++++ b/scripts/ArrowStick/anchorProvider.lua
+@@ -0,0 +1,636 @@
++---@omw-context global | player | none
++
++-- Versioned contracts for specialized projectile consumers. The provider
++-- keeps ordinary Arrow Stick behavior isolated while registered records use a
++-- strict request/event path with GLOBAL authority over object placement.
++
++local provider = {
++    API_VERSION = 1,
++    INTERFACE_NAME = "ArrowStickAnchorProvider_v1",
++    PLACEMENT_SCHEMA_VERSION = 1,
++    ANCHOR_SCHEMA_VERSION = 1,
++    ANCHOR_EVENT = "ArrowStick_AnchorPlaced_v1",
++
++    MAX_REGISTERED_PROJECTILES = 16,
++    MAX_SAFE_INTEGER = 9007199254740991,
++    MAX_ABS_COORDINATE = 1000000000000,
++    MAX_RECORD_ID_BYTES = 128,
++    MAX_CONSUMER_ID_BYTES = 64,
++    MAX_SHOT_TOKEN_BYTES = 96,
++    MAX_SPACE_KEY_BYTES = 256,
++    MAX_MATERIAL_BYTES = 64,
++    MAX_FLIGHT_TIME = 30,
++    MAX_PLACEMENT_LATENESS = 2,
++    MAX_ANCHOR_AGE = 2,
++    MAX_FUTURE_SKEW = 0.1,
++}
++
++local PLACEMENT_KEYS = {
++    firingPosition = true,
++    rayOrigin = true,
++    schemaVersion = true,
++    shotToken = true,
++    source = true,
++    recordId = true,
++    position = true,
++    normal = true,
++    direction = true,
++    proposedSpaceKey = true,
++    hitCategory = true,
++    estimatedFlightTime = true,
++    firedAt = true,
++}
++
++local POLICY_KEYS = {
++    schemaVersion = true,
++    consumerId = true,
++    recordId = true,
++    bypassStickChance = true,
++    surfacePolicy = true,
++    despawnPolicy = true,
++    eventName = true,
++}
++
++local ANCHOR_KEYS = {
++    firingPosition = true,
++    rayOrigin = true,
++    schemaVersion = true,
++    shotToken = true,
++    source = true,
++    item = true,
++    recordId = true,
++    position = true,
++    normal = true,
++    direction = true,
++    proposedSpaceKey = true,
++    hitCategory = true,
++    material = true,
++    estimatedFlightTime = true,
++    placedAt = true,
++}
++
++local POINT_KEYS = {
++    x = true,
++    y = true,
++    z = true,
++}
++
++local function finiteNumber(value)
++    return type(value) == "number"
++        and value == value
++        and value ~= math.huge
++        and value ~= -math.huge
++end
++
++local function boundedNumber(value)
++    return finiteNumber(value)
++        and math.abs(value) <= provider.MAX_ABS_COORDINATE
++end
++
++local function plainTable(value)
++    return type(value) == "table" and getmetatable(value) == nil
++end
++
++local function exactKeys(value, allowed)
++    if not plainTable(value) then
++        return false
++    end
++    for key in next, value do
++        if type(key) ~= "string" or not allowed[key] then
++            return false
++        end
++    end
++    return true
++end
++
++local function boundedText(value, maximum)
++    return type(value) == "string"
++        and value ~= ""
++        and #value <= maximum
++        and value:find("[%z\1-\31\127]") == nil
++end
++
++local function sanitizeMaterial(value)
++    if value == nil then
++        return nil
++    end
++    return boundedText(value, provider.MAX_MATERIAL_BYTES)
++        and value or nil
++end
++
++local function normalizedRecordId(value)
++    if not boundedText(value, provider.MAX_RECORD_ID_BYTES) then
++        return nil
++    end
++    return string.lower(value)
++end
++
++local function identifier(value, maximum)
++    return boundedText(value, maximum)
++        and value:match("^[%w%._:%-]+$") ~= nil
++end
++
++local function consumerId(value)
++    return boundedText(value, provider.MAX_CONSUMER_ID_BYTES)
++        and value:match("^[a-z0-9][a-z0-9%._%-]*$") ~= nil
++end
++
++local function validSpaceKey(value)
++    if not boundedText(value, provider.MAX_SPACE_KEY_BYTES) then
++        return false
++    end
++    local interior = "interior:"
++    local exterior = "exterior:"
++    return (value:sub(1, #interior) == interior and #value > #interior)
++        or (value:sub(1, #exterior) == exterior and #value > #exterior)
++end
++
++local function objectCandidate(value)
++    local kind = type(value)
++    return kind == "userdata" or kind == "table"
++end
++
++local function eventPoint(value)
++    if not exactKeys(value, POINT_KEYS)
++        or not boundedNumber(rawget(value, "x"))
++        or not boundedNumber(rawget(value, "y"))
++        or not boundedNumber(rawget(value, "z"))
++    then
++        return nil
++    end
++    return {
++        x = rawget(value, "x"),
++        y = rawget(value, "y"),
++        z = rawget(value, "z"),
++    }
++end
++
++local function guardedField(value, key)
++    if value == nil then
++        return nil, false
++    end
++    local ok, result = pcall(function() return value[key] end)
++    if not ok then
++        return nil, false
++    end
++    return result, true
++end
++
++-- Convert OpenMW vectors or plain test fixtures into detached event data.
++local function plainVector(value)
++    local x, ok_x = guardedField(value, "x")
++    local y, ok_y = guardedField(value, "y")
++    local z, ok_z = guardedField(value, "z")
++    if not ok_x or not ok_y or not ok_z
++        or not boundedNumber(x)
++        or not boundedNumber(y)
++        or not boundedNumber(z)
++    then
++        return nil
++    end
++    return { x = x, y = y, z = z }
++end
++
++local function opaqueId(value)
++    if type(value) == "string"
++        and value ~= ""
++        and #value <= provider.MAX_SPACE_KEY_BYTES
++        and value:find("[%z\1-\31\127]") == nil
++    then
++        return value
++    end
++    return nil
++end
++
++local function exteriorFlag(cell)
++    local value, readable = guardedField(cell, "isExterior")
++    if not readable then
++        return nil
++    end
++    if type(value) == "function" then
++        local ok, result = pcall(value, cell)
++        if not ok then
++            return nil
++        end
++        value = result
++    end
++    if type(value) ~= "boolean" then
++        return nil
++    end
++    return value
++end
++
++function provider.spaceKeyForCell(cell)
++    local is_exterior = exteriorFlag(cell)
++    if is_exterior == nil then
++        return nil, "invalid_space_key"
++    end
++    local id
++    if is_exterior then
++        id = opaqueId(guardedField(cell, "worldSpaceId"))
++        if id == nil then
++            id = opaqueId(guardedField(cell, "id"))
++        end
++        if id ~= nil then
++            local result = "exterior:" .. id
++            if validSpaceKey(result) then
++                return result
++            end
++            return nil, "invalid_space_key"
++        end
++    else
++        id = opaqueId(guardedField(cell, "id"))
++        if id ~= nil then
++            local result = "interior:" .. id
++            if validSpaceKey(result) then
++                return result
++            end
++            return nil, "invalid_space_key"
++        end
++    end
++    return nil, "invalid_space_key"
++end
++
++local function normalizedEventVector(value)
++    local point = eventPoint(value)
++    if point == nil then
++        return nil
++    end
++    local magnitude = math.sqrt(
++        point.x * point.x + point.y * point.y + point.z * point.z
++    )
++    if not finiteNumber(magnitude)
++        or magnitude <= 1e-12
++        or math.abs(magnitude - 1) > 0.05
++    then
++        return nil
++    end
++    return {
++        x = point.x / magnitude,
++        y = point.y / magnitude,
++        z = point.z / magnitude,
++    }
++end
++
++local function copyPolicy(value)
++    return {
++        schemaVersion = value.schemaVersion,
++        consumerId = value.consumerId,
++        recordId = value.recordId,
++        bypassStickChance = value.bypassStickChance,
++        surfacePolicy = value.surfacePolicy,
++        despawnPolicy = value.despawnPolicy,
++        eventName = value.eventName,
++    }
++end
++
++local function samePolicy(left, right)
++    for key in next, POLICY_KEYS do
++        if left[key] ~= right[key] then
++            return false
++        end
++    end
++    return true
++end
++
++local recordAllowed
++
++function provider.validateRegistrationPolicy(value)
++    if not exactKeys(value, POLICY_KEYS)
++        or rawget(value, "schemaVersion") ~= provider.API_VERSION
++        or not consumerId(rawget(value, "consumerId"))
++        or rawget(value, "bypassStickChance") ~= true
++        or rawget(value, "surfacePolicy") ~= "static_terrain_only"
++        or rawget(value, "despawnPolicy") ~= "consumer_owned"
++        or rawget(value, "eventName") ~= provider.ANCHOR_EVENT
++    then
++        return nil, "malformed_policy"
++    end
++    local record_id = normalizedRecordId(rawget(value, "recordId"))
++    if record_id == nil then
++        return nil, "malformed_policy"
++    end
++    local result = copyPolicy(value)
++    result.recordId = record_id
++    return result
++end
++
++function provider.validatePlacementRequest(payload, policy)
++    policy = policy or {}
++    if not exactKeys(payload, PLACEMENT_KEYS)
++        or rawget(payload, "schemaVersion")
++            ~= provider.PLACEMENT_SCHEMA_VERSION
++        or not identifier(
++            rawget(payload, "shotToken"),
++            provider.MAX_SHOT_TOKEN_BYTES
++        )
++    then
++        return nil, "malformed"
++    end
++
++    local source = rawget(payload, "source")
++    if not objectCandidate(source) then
++        return nil, "malformed"
++    end
++    if policy.expectedSource ~= nil and source ~= policy.expectedSource then
++        return nil, "wrong_source"
++    end
++
++    local record_id = normalizedRecordId(rawget(payload, "recordId"))
++    if record_id == nil then
++        return nil, "malformed"
++    end
++    if not recordAllowed(record_id, policy) then
++        return nil, "wrong_record"
++    end
++
++    local position_value = rawget(payload, "position")
++    local normal_value = rawget(payload, "normal")
++    local direction_value = rawget(payload, "direction")
++    if position_value == normal_value
++        or position_value == direction_value
++        or normal_value == direction_value
++    then
++        return nil, "malformed"
++    end
++    local position = eventPoint(position_value)
++    local normal = normalizedEventVector(normal_value)
++    local direction = normalizedEventVector(direction_value)
++    local firing_value = rawget(payload, "firingPosition")
++    local firing_position = eventPoint(firing_value)
++    -- Where the rays that chose the impact started: the camera.
++    local ray_origin_value = rawget(payload, "rayOrigin")
++    local ray_origin = eventPoint(ray_origin_value)
++    if position == nil or normal == nil or direction == nil
++        or (firing_value ~= nil and firing_position == nil)
++        or (ray_origin_value ~= nil and ray_origin == nil) then
++        return nil, "malformed"
++    end
++
++    local proposed_space = rawget(payload, "proposedSpaceKey")
++    if not validSpaceKey(proposed_space) then
++        return nil, "malformed"
++    end
++    if policy.currentSpaceKey ~= nil
++        and proposed_space ~= policy.currentSpaceKey
++    then
++        return nil, "wrong_space"
++    end
++
++    local category = rawget(payload, "hitCategory")
++    if category ~= "terrain" and category ~= "static" then
++        return nil, "unsupported_surface"
++    end
++
++    local flight_time = rawget(payload, "estimatedFlightTime")
++    local fired_at = rawget(payload, "firedAt")
++    if not finiteNumber(flight_time)
++        or flight_time < 0
++        or flight_time > provider.MAX_FLIGHT_TIME
++        or not finiteNumber(fired_at)
++        or fired_at < 0
++    then
++        return nil, "malformed"
++    end
++    if finiteNumber(policy.now) then
++        local due_at = fired_at + flight_time
++        local future_skew = finiteNumber(policy.maxFutureSkew)
++            and math.max(0, policy.maxFutureSkew)
++            or provider.MAX_FUTURE_SKEW
++        local maximum_lateness = finiteNumber(policy.maxLateness)
++            and math.max(0, policy.maxLateness)
++            or provider.MAX_PLACEMENT_LATENESS
++        if policy.now < due_at - future_skew then
++            return nil, "early"
++        end
++        if policy.now > due_at + maximum_lateness then
++            return nil, "stale"
++        end
++    end
++
++    return {
++        schemaVersion = provider.PLACEMENT_SCHEMA_VERSION,
++        shotToken = rawget(payload, "shotToken"),
++        source = source,
++        recordId = record_id,
++        position = position,
++        normal = normal,
++        direction = direction,
++        proposedSpaceKey = proposed_space,
++        hitCategory = category,
++        estimatedFlightTime = flight_time,
++        firedAt = fired_at,
++        firingPosition = firing_position,
++        rayOrigin = ray_origin,
++    }
++end
++
++recordAllowed = function(record_id, policy)
++    if policy.expectedRecordId ~= nil then
++        return record_id == normalizedRecordId(policy.expectedRecordId)
++    end
++    if type(policy.allowedRecordIds) == "table" then
++        return policy.allowedRecordIds[record_id] == true
++    end
++    return true
++end
++
++local function validateTimestamp(value, policy)
++    if not finiteNumber(value) or value < 0 then
++        return nil, "malformed"
++    end
++    local now = policy.now
++    if finiteNumber(now) then
++        local maximum_age = finiteNumber(policy.maxAge)
++            and math.max(0, policy.maxAge) or provider.MAX_ANCHOR_AGE
++        local future_skew = finiteNumber(policy.maxFutureSkew)
++            and math.max(0, policy.maxFutureSkew) or provider.MAX_FUTURE_SKEW
++        if value < now - maximum_age then
++            return nil, "stale"
++        end
++        if value > now + future_skew then
++            return nil, "future"
++        end
++    end
++    return true
++end
++
++function provider.validateAnchorPlacement(payload, policy)
++    policy = policy or {}
++    if not exactKeys(payload, ANCHOR_KEYS)
++        or rawget(payload, "schemaVersion")
++            ~= provider.ANCHOR_SCHEMA_VERSION
++        or not identifier(
++            rawget(payload, "shotToken"),
++            provider.MAX_SHOT_TOKEN_BYTES
++        )
++    then
++        return nil, "malformed"
++    end
++
++    local source = rawget(payload, "source")
++    if not objectCandidate(source) then
++        return nil, "malformed"
++    end
++    if policy.expectedSource ~= nil and source ~= policy.expectedSource then
++        return nil, "wrong_source"
++    end
++
++    local item = rawget(payload, "item")
++    if not objectCandidate(item) or item == source then
++        return nil, "invalid_item"
++    end
++    if type(policy.validateItem) == "function" then
++        local ok, accepted = pcall(policy.validateItem, item)
++        if not ok or accepted ~= true then
++            return nil, "invalid_item"
++        end
++    end
++
++    local record_id = normalizedRecordId(rawget(payload, "recordId"))
++    if record_id == nil then
++        return nil, "malformed"
++    end
++    if not recordAllowed(record_id, policy) then
++        return nil, "wrong_record"
++    end
++
++    local position_value = rawget(payload, "position")
++    local normal_value = rawget(payload, "normal")
++    local direction_value = rawget(payload, "direction")
++    if position_value == normal_value
++        or position_value == direction_value
++        or normal_value == direction_value
++    then
++        return nil, "malformed"
++    end
++    local position = eventPoint(position_value)
++    local normal = normalizedEventVector(normal_value)
++    local direction = normalizedEventVector(direction_value)
++    local firing_value = rawget(payload, "firingPosition")
++    local firing_position = eventPoint(firing_value)
++    -- Where the rays that chose the impact started: the camera.
++    local ray_origin_value = rawget(payload, "rayOrigin")
++    local ray_origin = eventPoint(ray_origin_value)
++    if position == nil or normal == nil or direction == nil
++        or (firing_value ~= nil and firing_position == nil)
++        or (ray_origin_value ~= nil and ray_origin == nil) then
++        return nil, "malformed"
++    end
++
++    local proposed_space = rawget(payload, "proposedSpaceKey")
++    if not validSpaceKey(proposed_space) then
++        return nil, "malformed"
++    end
++    if policy.currentSpaceKey ~= nil
++        and proposed_space ~= policy.currentSpaceKey
++    then
++        return nil, "wrong_space"
++    end
++
++    local category = rawget(payload, "hitCategory")
++    if category ~= "terrain" and category ~= "static" then
++        return nil, "unsupported_surface"
++    end
++    local material = rawget(payload, "material")
++    if material ~= nil
++        and not boundedText(material, provider.MAX_MATERIAL_BYTES)
++    then
++        return nil, "malformed"
++    end
++
++    local flight_time = rawget(payload, "estimatedFlightTime")
++    if not finiteNumber(flight_time)
++        or flight_time < 0
++        or flight_time > provider.MAX_FLIGHT_TIME
++    then
++        return nil, "malformed"
++    end
++    local placed_at = rawget(payload, "placedAt")
++    local timestamp_ok, timestamp_err = validateTimestamp(placed_at, policy)
++    if not timestamp_ok then
++        return nil, timestamp_err
++    end
++
++    return {
++        schemaVersion = provider.ANCHOR_SCHEMA_VERSION,
++        shotToken = rawget(payload, "shotToken"),
++        source = source,
++        item = item,
++        recordId = record_id,
++        position = position,
++        normal = normal,
++        direction = direction,
++        proposedSpaceKey = proposed_space,
++        hitCategory = category,
++        material = material,
++        estimatedFlightTime = flight_time,
++        placedAt = placed_at,
++        firingPosition = firing_position,
++        rayOrigin = ray_origin,
++    }
++end
++
++function provider.newRegistry(options)
++    options = options or {}
++    local maximum = options.maximum or provider.MAX_REGISTERED_PROJECTILES
++    if not finiteNumber(maximum)
++        or maximum < 1
++        or maximum > provider.MAX_REGISTERED_PROJECTILES
++        or maximum ~= math.floor(maximum)
++    then
++        return nil, "invalid_registry_limit"
++    end
++
++    local policies = {}
++    local count = 0
++
++    local function registerProjectile(value)
++        local policy, err = provider.validateRegistrationPolicy(value)
++        if policy == nil then
++            return nil, err
++        end
++        local existing = policies[policy.recordId]
++        if existing ~= nil then
++            if samePolicy(existing, policy) then
++                return copyPolicy(existing)
++            end
++            return nil, "record_already_registered"
++        end
++        if count >= maximum then
++            return nil, "registry_full"
++        end
++        policies[policy.recordId] = copyPolicy(policy)
++        count = count + 1
++        return copyPolicy(policy)
++    end
++
++    local function getProjectilePolicy(record_id)
++        record_id = normalizedRecordId(record_id)
++        local policy = record_id ~= nil and policies[record_id] or nil
++        return policy ~= nil and copyPolicy(policy) or nil
++    end
++
++    local interface = {
++        apiVersion = provider.API_VERSION,
++        placementSchemaVersion = provider.PLACEMENT_SCHEMA_VERSION,
++        anchorSchemaVersion = provider.ANCHOR_SCHEMA_VERSION,
++        anchorEventName = provider.ANCHOR_EVENT,
++        registerProjectile = registerProjectile,
++        getProjectilePolicy = getProjectilePolicy,
++    }
++
++    return {
++        interface = interface,
++        policyFor = getProjectilePolicy,
++        registeredCount = function() return count end,
++    }
++end
++
++provider.normalizedRecordId = normalizedRecordId
++provider.isValidSpaceKey = validSpaceKey
++provider.eventPoint = eventPoint
++provider.plainVector = plainVector
++provider.sanitizeMaterial = sanitizeMaterial
++
++return provider
+diff --git a/scripts/ArrowStick/anchorShot.lua b/scripts/ArrowStick/anchorShot.lua
+new file mode 100644
+index 0000000..c94e648
+--- /dev/null
++++ b/scripts/ArrowStick/anchorShot.lua
+@@ -0,0 +1,182 @@
++---@omw-context none
++
++-- Pure impact classification for registered anchor projectiles. Rendering and
++-- physical rays must agree closely, and only static objects or terrain pass.
++
++local anchorShot = {
++    MAX_RAY_DISAGREEMENT = 64,
++    WATER_TOLERANCE = 1,
++}
++
++local function finiteNumber(value)
++    return type(value) == "number"
++        and value == value
++        and value ~= math.huge
++        and value ~= -math.huge
++end
++
++local function field(value, key)
++    if value == nil then
++        return nil, false
++    end
++    if type(value) == "table" then
++        return rawget(value, key), true
++    end
++    local ok, result = pcall(function() return value[key] end)
++    return ok and result or nil, ok
++end
++
++local function point(value)
++    local x, ok_x = field(value, "x")
++    local y, ok_y = field(value, "y")
++    local z, ok_z = field(value, "z")
++    if not ok_x or not ok_y or not ok_z
++        or not finiteNumber(x)
++        or not finiteNumber(y)
++        or not finiteNumber(z)
++    then
++        return nil
++    end
++    return { x = x, y = y, z = z }
++end
++
++local function subtract(left, right)
++    return {
++        x = left.x - right.x,
++        y = left.y - right.y,
++        z = left.z - right.z,
++    }
++end
++
++local function dot(left, right)
++    return left.x * right.x + left.y * right.y + left.z * right.z
++end
++
++local function magnitude(value)
++    return math.sqrt(dot(value, value))
++end
++
++local function normalized(value)
++    value = point(value)
++    if value == nil then
++        return nil
++    end
++    local length = magnitude(value)
++    if not finiteNumber(length) or length <= 1e-12 then
++        return nil
++    end
++    return {
++        x = value.x / length,
++        y = value.y / length,
++        z = value.z / length,
++    }
++end
++
++local function distance(left, right)
++    return magnitude(subtract(left, right))
++end
++
++local function hitSnapshot(result)
++    local hit = field(result, "hit")
++    local hit_position = point(field(result, "hitPos"))
++    local hit_normal = point(field(result, "hitNormal"))
++    local hit_object = field(result, "hitObject")
++    if hit ~= true or hit_position == nil then
++        return nil
++    end
++    return {
++        position = hit_position,
++        normal = hit_normal,
++        object = hit_object,
++    }
++end
++
++local function predicate(callback, value)
++    if type(callback) ~= "function" or value == nil then
++        return false
++    end
++    local ok, result = pcall(callback, value)
++    return ok and result == true
++end
++
++function anchorShot.validate(params)
++    params = params or {}
++    local rendering = hitSnapshot(params.rendering)
++    local physical = hitSnapshot(params.physical)
++    local origin = point(params.origin)
++    local direction = normalized(params.direction)
++    if rendering == nil or physical == nil
++        or origin == nil or direction == nil
++    then
++        return nil, "missing_hit"
++    end
++
++    if predicate(params.isActor, rendering.object)
++        or predicate(params.isActor, physical.object)
++    then
++        return nil, "actor_hit"
++    end
++
++    local category
++    if physical.object ~= nil then
++        if not predicate(params.isStatic, physical.object) then
++            return nil, "unsupported_object"
++        end
++        if rendering.object ~= physical.object then
++            return nil, "ambiguous_object"
++        end
++        category = "static"
++    else
++        if rendering.object ~= nil then
++            return nil, "ambiguous_object"
++        end
++        category = "terrain"
++    end
++
++    if distance(rendering.position, physical.position)
++        > anchorShot.MAX_RAY_DISAGREEMENT
++    then
++        return nil, "ray_disagreement"
++    end
++
++    local impact_distance = distance(origin, physical.position)
++    local water = hitSnapshot(params.water)
++    if water ~= nil
++        and distance(origin, water.position)
++            <= impact_distance + anchorShot.WATER_TOLERANCE
++    then
++        return nil, "water_hit"
++    end
++    if finiteNumber(params.waterLevel)
++        and physical.position.z < params.waterLevel
++    then
++        return nil, "underwater"
++    end
++
++    local normal = normalized(physical.normal)
++        or normalized(rendering.normal)
++        or { x = -direction.x, y = -direction.y, z = -direction.z }
++    if dot(normal, direction) > 0 then
++        normal.x = -normal.x
++        normal.y = -normal.y
++        normal.z = -normal.z
++    end
++
++    return {
++        position = physical.position,
++        normal = normal,
++        direction = direction,
++        hitCategory = category,
++        hitObject = physical.object,
++        distance = impact_distance,
++    }
++end
++
++anchorShot.point = point
++anchorShot.distance = function(left, right)
++    left = point(left)
++    right = point(right)
++    return left ~= nil and right ~= nil and distance(left, right) or nil
++end
++
++return anchorShot
+diff --git a/scripts/ArrowStick/global.lua b/scripts/ArrowStick/global.lua
+index 9902c06..fc4ee13 100644
+--- a/scripts/ArrowStick/global.lua
++++ b/scripts/ArrowStick/global.lua
+@@ -1,10 +1,15 @@
++---@omw-context global
++
+ local world = require("openmw.world")
+ local storage = require("openmw.storage")
+ local I = require("openmw.interfaces")
+ local core = require("openmw.core")
++local types = require("openmw.types")
+ 
+ local IE = require("scripts.ArrowStick.utils.impactEffects")
+ local consts = require("scripts.ArrowStick.utils.consts")
++local anchorProvider = require("scripts.ArrowStick.anchorProvider")
++local anchorRegistry = assert(anchorProvider.newRegistry())
+ 
+ local settings = storage.globalSection("SettingsArrowStick")
+ local settingsImpactEffects = storage.globalSection("SettingsArrowStick_impactEffects")
+@@ -12,7 +17,7 @@ local arrowDespawnScript = "scripts/ArrowStick/customArrow.lua"
+ 
+ local shotArrows = {}
+ 
+-local function placeNewArrow(data)
++local function placeOrdinaryArrow(data)
+     local id = data.id
+     local pos = data.position
+     local rot = data.rotation
+@@ -57,6 +62,236 @@ local function placeNewArrow(data)
+     })
+ end
+ 
++local function validObject(object)
++    if object == nil then
++        return false
++    end
++    local ok, result = pcall(function() return object:isValid() end)
++    return ok and result == true
++end
++
++local function objectIsInstance(type_api, object)
++    if type_api == nil or object == nil then
++        return false
++    end
++    local ok, result = pcall(type_api.objectIsInstance, object)
++    return ok and result == true
++end
++
++local function closePositions(left, right)
++    left = anchorProvider.plainVector(left)
++    right = anchorProvider.plainVector(right)
++    if left == nil or right == nil then
++        return false
++    end
++    local dx = left.x - right.x
++    local dy = left.y - right.y
++    local dz = left.z - right.z
++    return dx * dx + dy * dy + dz * dz <= 1
++end
++
++local function registeredMaterial(data, hit_water)
++    if not I.impactEffects then
++        return nil
++    end
++    local ok, material = pcall(IE.getMaterial, data.hitObj, hit_water)
++    if not ok then
++        return nil
++    end
++    material = anchorProvider.sanitizeMaterial(material)
++    if material ~= nil and settingsImpactEffects:get("impactEffects") then
++        pcall(I.impactEffects.spawnEffect, {
++            material = material,
++            hitPos = hit_water and data.waterPos or data.position,
++        })
++    end
++    return material
++end
++
++local function removeObject(object)
++    if object ~= nil then
++        pcall(function() object:remove() end)
++    end
++end
++
++-- Registered shots log each step (davurphy/rope-arrow#49, B28), so a shot
++-- that leaves no anchor says why. Ordinary arrows log nothing.
++local function logShot(text, ...)
++    print("Arrow Stick: " .. string.format(text, ...))
++end
++
++-- The timer payload is serialized data; read it without trusting its shape.
++local function requestField(data, key)
++    local request = data.anchorRequest
++    return type(request) == "table" and rawget(request, key) or nil
++end
++
++local function shotName(data)
++    local token = requestField(data, "shotToken")
++    return type(token) == "string" and token or "(no token)"
++end
++
++local function describePoint(value)
++    local point = anchorProvider.plainVector(value)
++    if point == nil then return "(no position)" end
++    return string.format("(%.0f, %.0f, %.0f)", point.x, point.y, point.z)
++end
++
++-- How late the placement runs against the impact time the shot predicted.
++local function lateness(data, now)
++    local fired_at = requestField(data, "firedAt")
++    local flight_time = requestField(data, "estimatedFlightTime")
++    if type(fired_at) ~= "number" or type(flight_time) ~= "number" or type(now) ~= "number" then
++        return "unknown"
++    end
++    return string.format("%.2f s", now - (fired_at + flight_time))
++end
++
++local function placeRegisteredAnchor(data)
++    local policy = anchorRegistry.policyFor(data.id)
++    if policy == nil then
++        logShot("shot %s placed no arrow: %s is not registered in GLOBAL.", shotName(data), tostring(data.id))
++        return
++    end
++
++    local player = world.players[1]
++    if player == nil
++        or data.actor ~= player
++        or not validObject(player)
++        or not objectIsInstance(types.Player, player)
++    then
++        logShot("shot %s placed no arrow: its shooter is not the current player.", shotName(data))
++        return
++    end
++    local space_key = anchorProvider.spaceKeyForCell(player.cell)
++    if space_key == nil then
++        logShot("shot %s placed no arrow: the player's space has no key.", shotName(data))
++        return
++    end
++    local now = core.getSimulationTime()
++    local request, request_refusal = anchorProvider.validatePlacementRequest(
++        data.anchorRequest,
++        {
++            expectedSource = player,
++            expectedRecordId = policy.recordId,
++            currentSpaceKey = space_key,
++            now = now,
++        }
++    )
++    if request == nil then
++        logShot("shot %s placed no arrow: its placement request is refused: %s (%s after its impact time).",
++            shotName(data), tostring(request_refusal), lateness(data, now))
++        return
++    end
++    if anchorProvider.normalizedRecordId(data.id) ~= request.recordId
++        or not closePositions(data.position, request.position)
++    then
++        logShot("shot %s placed no arrow: the arrow %s at %s does not match the request's %s at %s.",
++            shotName(data), tostring(data.id), describePoint(data.position), request.recordId,
++            describePoint(request.position))
++        return
++    end
++
++    if request.hitCategory == "static" then
++        if not validObject(data.hitObj)
++            or not objectIsInstance(types.Static, data.hitObj)
++        then
++            logShot("shot %s placed no arrow: the static it hit, %s, is gone or no longer a static.",
++                shotName(data), tostring(data.hitObj))
++            return
++        end
++    elseif data.hitObj ~= nil then
++        logShot("shot %s placed no arrow: its terrain hit came with an object, %s.",
++            shotName(data), tostring(data.hitObj))
++        return
++    end
++
++    local water_level = player.cell.waterLevel
++    local hit_water = type(water_level) == "number"
++        and request.position.z < water_level
++    if hit_water then
++        logShot("shot %s placed no arrow: its impact at %s is under the water level %.0f.",
++            shotName(data), describePoint(request.position), water_level)
++        return
++    end
++    local material = registeredMaterial(data, false)
++
++    local ok_create, new_arrow = pcall(world.createObject, request.recordId)
++    if not ok_create or new_arrow == nil then
++        logShot("shot %s placed no arrow: creating %s failed: %s.", shotName(data), request.recordId,
++            tostring(new_arrow))
++        return
++    end
++    local ok_teleport, teleport_error = pcall(function()
++        new_arrow:teleport(player.cell.name, data.position, data.rotation)
++    end)
++    if not ok_teleport
++        or not validObject(new_arrow)
++        or not objectIsInstance(types.Weapon, new_arrow)
++        or anchorProvider.normalizedRecordId(new_arrow.recordId)
++            ~= request.recordId
++    then
++        logShot("shot %s placed no arrow: the new arrow could not be placed (%s); it is removed.",
++            shotName(data), ok_teleport and "it is not a valid weapon of the record" or tostring(teleport_error))
++        removeObject(new_arrow)
++        return
++    end
++
++    local anchor_event, anchor_refusal = anchorProvider.validateAnchorPlacement({
++        schemaVersion = anchorProvider.ANCHOR_SCHEMA_VERSION,
++        shotToken = request.shotToken,
++        source = player,
++        item = new_arrow,
++        recordId = request.recordId,
++        position = request.position,
++        normal = request.normal,
++        direction = request.direction,
++        firingPosition = request.firingPosition,
++        rayOrigin = request.rayOrigin,
++        proposedSpaceKey = request.proposedSpaceKey,
++        hitCategory = request.hitCategory,
++        material = material,
++        estimatedFlightTime = request.estimatedFlightTime,
++        placedAt = now,
++    }, {
++        expectedSource = player,
++        expectedRecordId = policy.recordId,
++        currentSpaceKey = space_key,
++        now = now,
++        validateItem = function(item)
++            return item == new_arrow
++                and validObject(item)
++                and objectIsInstance(types.Weapon, item)
++        end,
++    })
++    if anchor_event == nil then
++        logShot("shot %s placed no arrow: its anchor event is refused: %s; the arrow is removed.",
++            shotName(data), tostring(anchor_refusal))
++        removeObject(new_arrow)
++        return
++    end
++    logShot("shot %s placed its arrow at %s on %s %s, %s after its impact time; sent %s.",
++        shotName(data), describePoint(request.position), request.hitCategory,
++        data.hitObj ~= nil and tostring(data.hitObj) or "(no object)", lateness(data, now), policy.eventName)
++
++    -- Preserve the existing sound/event integration for successful anchors,
++    -- but registered arrows remain consumer-owned and never enter shotArrows.
++    core.sendGlobalEvent("ArrowStick_ArrowPlaced", {
++        arrowSticked = true,
++        item = new_arrow,
++        material = material,
++    })
++    core.sendGlobalEvent(policy.eventName, anchor_event)
++end
++
++local function placeNewArrow(data)
++    if type(data) == "table" and data.anchorRequest ~= nil then
++        placeRegisteredAnchor(data)
++        return
++    end
++    placeOrdinaryArrow(data)
++end
++
+ local function arrowPlaced(eventData)
+     if I.impactEffects and I.impactEffects.playSoundEffect then
+         I.impactEffects.playSoundEffect({
+@@ -95,6 +330,8 @@ local function arrowInactive(id)
+ end
+ 
+ return {
++    interfaceName = anchorProvider.INTERFACE_NAME,
++    interface = anchorRegistry.interface,
+     engineHandlers = {
+         onActivate = onActivate,
+         onSave = onSave,
+diff --git a/scripts/ArrowStick/player.lua b/scripts/ArrowStick/player.lua
+index f54cbcd..e622510 100644
+--- a/scripts/ArrowStick/player.lua
++++ b/scripts/ArrowStick/player.lua
+@@ -1,3 +1,5 @@
++---@omw-context player
++
+ local core = require("openmw.core")
+ local self = require("openmw.self")
+ local types = require('openmw.types')
+@@ -7,6 +9,24 @@ local storage = require("openmw.storage")
+ local time = require("openmw_aux.time")
+ 
+ local camUtil = require("scripts.ArrowStick.utils.camera")
++local anchorProvider = require("scripts.ArrowStick.anchorProvider")
++local anchorShot = require("scripts.ArrowStick.anchorShot")
++local renderImpact = require("scripts.ArrowStick.renderImpact")
++local anchorRegistry = assert(anchorProvider.newRegistry())
++local renderImpactRecords = {}
++
++-- Runtime-only, per registered record. Enabling this experiment is deliberately
++-- separate from the serialized registration/placement contracts.
++anchorRegistry.interface.setRenderImpactPrototype = function(recordId, enabled)
++    local policy = anchorRegistry.policyFor(recordId)
++    if policy == nil or type(enabled) ~= "boolean" then return false end
++    renderImpactRecords[policy.recordId] = enabled or nil
++    return true
++end
++anchorRegistry.interface.renderImpactPrototypeEnabled = function(recordId)
++    local policy = anchorRegistry.policyFor(recordId)
++    return policy ~= nil and renderImpactRecords[policy.recordId] == true
++end
+ 
+ local settings = storage.globalSection("SettingsArrowStick")
+ local fThrownWeaponMaxSpeed = core.getGMST("fThrownWeaponMaxSpeed")
+@@ -15,6 +35,9 @@ local fProjectileThrownStoreChance = core.getGMST("fProjectileThrownStoreChance"
+ 
+ local rotOffset = 0
+ local arrowId
++local shotCounter = 0
++local pendingAnchorShots = {}
++local MAX_PENDING_ANCHOR_SHOTS = 8
+ local weapon = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
+ local arrow = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.Ammunition)
+ 
+@@ -51,7 +74,7 @@ local function placeNewArrow()
+         hitObj = cast.hitObject,
+     }
+ 
+-    local weaponType = weapon.type.record(weapon).type
++    local weaponType = assert(weapon).type.record(weapon).type
+     local isThrown = weaponType == types.Weapon.TYPE.MarksmanThrown
+     local projectileSpeed = isThrown
+         and fThrownWeaponMaxSpeed
+@@ -66,6 +89,162 @@ local function placeNewArrow()
+     )
+ end
+ 
++local function nextShotToken(consumer_id)
++    shotCounter = shotCounter + 1
++    if shotCounter > anchorProvider.MAX_SAFE_INTEGER then
++        shotCounter = 1
++    end
++    return consumer_id .. ":" .. tostring(shotCounter)
++end
++
++-- Registered shots log each step (davurphy/rope-arrow#49, B28), so a shot
++-- that leaves no anchor says why. Ordinary arrows log nothing.
++local function logShot(text, ...)
++    print("Arrow Stick: " .. string.format(text, ...))
++end
++
++local function describePoint(value)
++    local point = anchorShot.point(value)
++    if point == nil then return "(no position)" end
++    return string.format("(%.0f, %.0f, %.0f)", point.x, point.y, point.z)
++end
++
++-- An objectless hit is terrain, or for the water ray the water.
++local function describeRay(result, origin)
++    if result == nil or result.hit ~= true then return "nothing" end
++    local surface = result.hitObject ~= nil and tostring(result.hitObject) or "no object"
++    local distance = anchorShot.distance(result.hitPos, origin)
++    if distance == nil then return surface .. " at no position" end
++    return string.format("%s at %.0f", surface, distance)
++end
++
++local function queueAnchorShot(policy)
++    if #pendingAnchorShots >= MAX_PENDING_ANCHOR_SHOTS then
++        logShot("fired %s, but %d shots already wait for their impact: no anchor.",
++            policy.recordId, MAX_PENDING_ANCHOR_SHOTS)
++        return
++    end
++    local shot = {
++        recordId = assert(arrow).recordId,
++        weapon = weapon,
++        rotOffset = rotOffset,
++        shotToken = nextShotToken(policy.consumerId),
++        firingPosition = anchorProvider.plainVector(self.position),
++        firingSpaceKey = anchorProvider.spaceKeyForCell(self.cell),
++        renderImpactPrototype = renderImpactRecords[policy.recordId] == true,
++    }
++    pendingAnchorShots[#pendingAnchorShots + 1] = shot
++    logShot("fired %s (shot %s), the player at %s.", shot.recordId, shot.shotToken,
++        describePoint(shot.firingPosition))
++end
++
++local function placeRegisteredAnchor(shot)
++    local xRot = camera.getPitch() - math.rad(shot.rotOffset)
++    local zRot = camUtil.getRotation(self.rotation).z
++    local rendering, physical, water, destination, origin, direction =
++        camUtil.getObjInCrosshairs(
++            self,
++            nil,
++            false,
++            nil,
++            settings:get("enableScatter")
++        )
++    local water_level = self.cell and self.cell.waterLevel or nil
++    local parameters = {
++        rendering = rendering,
++        physical = physical,
++        water = water,
++        origin = origin,
++        direction = direction,
++        destination = destination,
++        waterLevel = water_level,
++        isActor = types.Actor.objectIsInstance,
++        isStatic = types.Static.objectIsInstance,
++        isValid = function(object) return object:isValid() end,
++    }
++    local impact, refusal
++    local rays = shot.renderImpactPrototype and "rendering rays" or "physical rays"
++    if shot.renderImpactPrototype then
++        if (rendering.hit and rendering.hitObject == nil)
++            or (physical.hit and physical.hitObject == nil) then
++            parameters.terrain = camUtil.castTerrain(origin, destination)
++        end
++        impact, refusal = renderImpact.validate(parameters)
++    else
++        impact, refusal = anchorShot.validate(parameters)
++    end
++    if impact == nil then
++        logShot("shot %s found no anchor (%s): %s. Rendering ray: %s; physical ray: %s; water: %s.",
++            shot.shotToken, rays, tostring(refusal), describeRay(rendering, origin),
++            describeRay(physical, origin), describeRay(water, origin))
++        return
++    end
++
++    local space_key = anchorProvider.spaceKeyForCell(self.cell)
++    if space_key == nil
++        or space_key ~= shot.firingSpaceKey
++        or shot.firingPosition == nil
++        or type(fProjectileMaxSpeed) ~= "number"
++        or fProjectileMaxSpeed <= 0
++    then
++        logShot("shot %s found no anchor: the space is %s (at the shot %s), the firing position %s, "
++            .. "fProjectileMaxSpeed %s.", shot.shotToken, tostring(space_key), tostring(shot.firingSpaceKey),
++            describePoint(shot.firingPosition), tostring(fProjectileMaxSpeed))
++        return
++    end
++    local flight_time = impact.distance / fProjectileMaxSpeed
++    if flight_time < 0
++        or flight_time > anchorProvider.MAX_FLIGHT_TIME
++    then
++        logShot("shot %s found no anchor: its flight would take %.2f s (limit %d s).",
++            shot.shotToken, flight_time, anchorProvider.MAX_FLIGHT_TIME)
++        return
++    end
++    local fired_at = core.getSimulationTime()
++    local request, request_refusal = anchorProvider.validatePlacementRequest({
++        schemaVersion = anchorProvider.PLACEMENT_SCHEMA_VERSION,
++        shotToken = shot.shotToken,
++        source = self.object,
++        recordId = shot.recordId,
++        position = impact.position,
++        normal = impact.normal,
++        direction = impact.direction,
++        proposedSpaceKey = space_key,
++        hitCategory = impact.hitCategory,
++        estimatedFlightTime = flight_time,
++        firedAt = fired_at,
++        firingPosition = shot.firingPosition,
++        rayOrigin = anchorProvider.plainVector(origin),
++    }, {
++        expectedSource = self.object,
++        expectedRecordId = shot.recordId,
++        currentSpaceKey = space_key,
++    })
++    if request == nil then
++        logShot("shot %s found no anchor: its placement request is refused: %s.",
++            shot.shotToken, tostring(request_refusal))
++        return
++    end
++    logShot("shot %s hit %s, %s at %s, %.0f from the camera (%s); the arrow is placed in %.2f s.",
++        shot.shotToken, request.hitCategory, impact.hitObject ~= nil and tostring(impact.hitObject) or "no object",
++        describePoint(request.position), impact.distance, rays, flight_time)
++
++    time.newSimulationTimer(
++        flight_time,
++        delayedPlaceNewArrow,
++        {
++            rotation = camUtil.createRotation(xRot, 0, zRot),
++            id = shot.recordId,
++            position = impact.enginePosition or physical.hitPos,
++            actor = self.object,
++            waterPos = water and water.hitPos or nil,
++            weapon = shot.weapon,
++            hitObj = impact.hitObject,
++            anchorRequest = request,
++        }
++    )
++end
++
+ local function attackMade(groupName, key)
+     if key == "shoot start" then
+         -- gotta get them in advance
+@@ -89,16 +268,36 @@ local function attackMade(groupName, key)
+             return
+         end
+ 
++        if not arrow then return end
++
++        local anchor_policy = anchorRegistry.policyFor(arrow.recordId)
+         local enchantedDisappeared = not settings:get("stickEnchanted")
+-            and arrow
+             and arrow.type.records[arrow.recordId].enchant
++        if enchantedDisappeared then
++            if anchor_policy ~= nil then
++                logShot("fired %s, but it is enchanted and Stick Enchanted Arrows is off: no anchor.",
++                    anchor_policy.recordId)
++            end
++            return
++        end
++
++        if anchor_policy ~= nil then
++            -- Registered ammunition is a bow/crossbow projectile. It bypasses
++            -- ordinary stick chance, but retains the enchanted-ammo setting.
++            if not (isBow or isCrossbow) then
++                logShot("threw %s: only a bow or crossbow shot places an anchor.", anchor_policy.recordId)
++                return
++            end
++            queueAnchorShot(anchor_policy)
++            return
++        end
++
+         local stickChance = settings:get("stickChance") >= 0
+             and settings:get("stickChance")
+             or fProjectileThrownStoreChance
+         local didntStick = math.random() > stickChance / 100
+-        if didntStick or enchantedDisappeared then return end
++        if didntStick then return end
+ 
+-        if not arrow then return end
+         arrowId = arrow.recordId
+     end
+ end
+@@ -108,6 +307,32 @@ local function onFrame()
+         placeNewArrow()
+         arrowId = nil
+     end
++    local queued = pendingAnchorShots
++    pendingAnchorShots = {}
++    for _, shot in ipairs(queued) do
++        placeRegisteredAnchor(shot)
++    end
++end
++
++local function onSave()
++    return { shotCounter = shotCounter }
++end
++
++local function onLoad(data)
++    data = data or {}
++    local saved = data.shotCounter
++    if type(saved) == "number"
++        and saved >= 0
++        and saved <= anchorProvider.MAX_SAFE_INTEGER
++        and saved == math.floor(saved)
++    then
++        shotCounter = saved
++    else
++        shotCounter = 0
++    end
++    pendingAnchorShots = {}
++    arrowId = nil
++    renderImpactRecords = {}
+ end
+ 
+ I.AnimationController.addTextKeyHandler("bowandarrow", attackMade)
+@@ -115,7 +340,11 @@ I.AnimationController.addTextKeyHandler("crossbow", attackMade)
+ I.AnimationController.addTextKeyHandler("throwweapon", attackMade)
+ 
+ return {
++    interfaceName = anchorProvider.INTERFACE_NAME,
++    interface = anchorRegistry.interface,
+     engineHandlers = {
+-        onFrame = onFrame
++        onFrame = onFrame,
++        onSave = onSave,
++        onLoad = onLoad,
+     }
+ }
+diff --git a/scripts/ArrowStick/renderImpact.lua b/scripts/ArrowStick/renderImpact.lua
+new file mode 100644
+index 0000000..03c4825
+--- /dev/null
++++ b/scripts/ArrowStick/renderImpact.lua
+@@ -0,0 +1,141 @@
++---@omw-context none
++
++-- Opt-in registered-shot policy. Provenance and engine vectors stay in PLAYER;
++-- placement continues to use the existing schema-1 request and timer payload.
++local anchorShot = require("scripts.ArrowStick.anchorShot")
++
++local renderImpact = {
++    SEGMENT_TOLERANCE = 1,
++    BLOCKER_TOLERANCE = 1,
++    TERRAIN_TOLERANCE = 1,
++    WATER_TOLERANCE = 1,
++}
++
++local function finite(value)
++    return type(value) == "number" and value == value
++        and value ~= math.huge and value ~= -math.huge
++end
++
++local function subtract(left, right)
++    return { x = left.x - right.x, y = left.y - right.y, z = left.z - right.z }
++end
++
++local function dot(left, right)
++    return left.x * right.x + left.y * right.y + left.z * right.z
++end
++
++local function normalize(value)
++    local length = math.sqrt(dot(value, value))
++    if not finite(length) or length <= 1e-12 then return nil end
++    return { x = value.x / length, y = value.y / length, z = value.z / length }, length
++end
++
++local function snapshot(result, origin, direction, length, provenance)
++    if (type(result) ~= "table" and type(result) ~= "userdata")
++        or type(result.hit) ~= "boolean" then
++        return nil, "unknown_query"
++    end
++    if result.hit == false then return false end
++
++    local position = anchorShot.point(result.hitPos)
++    if not position then return nil, "invalid_position" end
++    local offset = subtract(position, origin)
++    local distance = dot(offset, direction)
++    if not finite(distance) or distance <= 1e-6
++        or distance > length + renderImpact.SEGMENT_TOLERANCE then
++        return nil, "outside_segment"
++    end
++    local lateral = {
++        x = offset.x - distance * direction.x,
++        y = offset.y - distance * direction.y,
++        z = offset.z - distance * direction.z,
++    }
++    if dot(lateral, lateral) > renderImpact.SEGMENT_TOLERANCE ^ 2 then
++        return nil, "off_axis"
++    end
++    return {
++        position = position,
++        enginePosition = result.hitPos,
++        normal = anchorShot.point(result.hitNormal),
++        hitObject = result.hitObject,
++        distance = distance,
++        provenance = provenance,
++    }
++end
++
++function renderImpact.validate(params)
++    local origin = anchorShot.point(params.origin)
++    local destination = anchorShot.point(params.destination)
++    if not origin or not destination then return nil, "invalid_segment" end
++    local direction, length = normalize(subtract(destination, origin))
++    if not direction then return nil, "invalid_segment" end
++
++    local rendering, renderingError = snapshot(params.rendering, origin, direction, length, "rendering")
++    local physical, physicalError = snapshot(params.physical, origin, direction, length, "physical")
++    local water, waterError = snapshot(params.water, origin, direction, length, "water")
++    if rendering == nil or physical == nil or water == nil then
++        return nil, renderingError or physicalError or waterError
++    end
++    if not rendering and not physical then return nil, "missing_hit" end
++
++    local terrain
++    if params.terrain ~= nil then
++        local terrainError
++        terrain, terrainError = snapshot(params.terrain, origin, direction, length, "heightmap")
++        if terrain == nil then return nil, terrainError end
++    end
++
++    local candidates = { rendering, physical }
++    for _, candidate in ipairs(candidates) do
++        if candidate then
++            local object = candidate.hitObject
++            if object ~= nil then
++                if not params.isValid(object) then return nil, "invalid_object" end
++                -- Native projectiles are not intercepted by visual-only anchors.
++                if params.isActor(object) then return nil, "actor_hit" end
++                if params.isStatic(object) then candidate.hitCategory = "static" end
++            elseif terrain and terrain.hitObject == nil then
++                local difference = subtract(candidate.position, terrain.position)
++                if dot(difference, difference) <= renderImpact.TERRAIN_TOLERANCE ^ 2 then
++                    candidate.hitCategory = "terrain"
++                end
++            end
++        end
++    end
++
++    local selected
++    for _, candidate in ipairs(candidates) do
++        if candidate and candidate.hitCategory
++            and (not selected or candidate.distance < selected.distance) then
++            selected = candidate
++        end
++    end
++    if not selected then return nil, "unsupported_surface" end
++    for _, candidate in ipairs(candidates) do
++        if candidate and not candidate.hitCategory
++            and candidate.distance <= selected.distance + renderImpact.BLOCKER_TOLERANCE then
++            return nil, "blocked_surface"
++        end
++    end
++
++    if water and water.distance <= selected.distance + renderImpact.WATER_TOLERANCE then
++        return nil, "water_hit"
++    end
++    if params.waterLevel ~= nil then
++        if not finite(params.waterLevel) then return nil, "invalid_water_level" end
++        if selected.position.z < params.waterLevel then return nil, "underwater" end
++    end
++
++    local normal = selected.normal and normalize(selected.normal)
++    if not normal then return nil, "invalid_normal" end
++    local facing = dot(normal, direction)
++    if math.abs(facing) <= 1e-6 then return nil, "grazing_normal" end
++    if facing > 0 then
++        normal = { x = -normal.x, y = -normal.y, z = -normal.z }
++    end
++    selected.normal = normal
++    selected.direction = direction
++    return selected
++end
++
++return renderImpact
+diff --git a/scripts/ArrowStick/utils/camera.lua b/scripts/ArrowStick/utils/camera.lua
+index f9512f7..79e0937 100644
+--- a/scripts/ArrowStick/utils/camera.lua
++++ b/scripts/ArrowStick/utils/camera.lua
+@@ -1,4 +1,6 @@
+-local util = require("openmw.util")
++---@omw-context player
++
++local util = require("openmw.util")
+ local camera = require("openmw.camera")
+ local nearby = require("openmw.nearby")
+ 
+@@ -47,10 +49,13 @@ camUtil.getObjInCrosshairs = function(ignoredObj, mdist, alwaysPost, sourcePos,
+     local ret2 = nearby.castRay(pos, destPos, { ignore = ignoredObj })
+     local ret3 = nearby.castRay(pos, destPos, { collisionType = nearby.COLLISION_TYPE.Water })
+ 
+-    return ret, ret2, ret3, destPos
+-end
++    -- The final values let registered projectile consumers bind their
++    -- validated impact to the exact ray origin and direction. Existing
++    -- callers that consume only the first four returns remain unchanged.
++    return ret, ret2, ret3, destPos, pos, v
++end
+ 
+-camUtil.createRotation = function(x, y, z)
++camUtil.createRotation = function(x, y, z)
+     local rotate = util.transform.rotateZ(z)
+     local rotateX = util.transform.rotateX(x)
+     local rotateY = util.transform.rotateY(y)
+@@ -59,6 +64,10 @@ camUtil.createRotation = function(x, y, z)
+     rotate = rotate:__mul(rotateX)
+ 
+     return rotate
+-end
++end
++
++camUtil.castTerrain = function(origin, destination)
++    return nearby.castRay(origin, destination, { collisionType = nearby.COLLISION_TYPE.HeightMap })
++end
+ 
+ return camUtil
