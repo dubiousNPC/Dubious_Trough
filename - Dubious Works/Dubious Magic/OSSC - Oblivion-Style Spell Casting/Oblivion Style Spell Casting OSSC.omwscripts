@@ -1,0 +1,7 @@
+# OSSC 7 - Oblivion-Style Spell Casting with channelling (merged with Devilish Elemental Spells).
+# Beams need BeamFX. Settings renderers from Bor's Drop-in Utils.
+MENU: scripts/DropinUtils/settingsRenderers/multiCheckbox.lua
+MENU: scripts/DropinUtils/settingsRenderers/multiInput.lua
+GLOBAL: scripts/ossc7/global.lua
+PLAYER: scripts/ossc7/player.lua
+NPC, CREATURE: scripts/ossc7/actor.lua

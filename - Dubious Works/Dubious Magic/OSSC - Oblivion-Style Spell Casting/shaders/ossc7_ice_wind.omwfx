@@ -1,0 +1,245 @@
+uniform_float uAdaptive {
+    default = 1.0;
+    static = false;
+}
+uniform_vec3 uBoundary3 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uBoundary2 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uBoundary1 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_float uWindSamples {
+    default = 16.0;
+    static = false;
+}
+uniform_vec3 uMistOrigin1 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uMistAxis1 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uGust1 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uMistOrigin2 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uMistAxis2 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uGust2 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uMistOrigin3 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uMistAxis3 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+uniform_vec3 uGust3 {
+    default = vec3(0.0,0.0,0.0);
+    static = false;
+}
+fragment ice_wind {
+    omw_In vec2 omw_TexCoord;
+    vec3 worldPosAt(vec2 uv) {
+        float depth = omw_GetDepth(uv);
+        #if (OMW_REVERSE_Z == 1)
+            float z = 1.0 - depth;
+        #else
+            float z = depth * 2.0 - 1.0;
+        #endif
+        vec4 p = omw.invViewMatrix * (omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0));
+        if (depth >= 0.999999 || abs(p.w) < 0.0000001) {
+            vec4 d = omw.invViewMatrix * ((omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0)) * vec4(1.0, 1.0, 1.0, 0.0));
+            return omw.eyePos.xyz + normalize(d.xyz) * 100000000.0;
+        }
+        return p.xyz / p.w;
+    }
+
+
+    float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+    }
+    float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+    float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        v += valueNoise(p) * a;
+        p = p * 2.03 + vec2(17.3, 41.7);
+        a *= 0.50;
+        v += valueNoise(p) * a;
+        p = p * 2.01 + vec2(29.1, 11.8);
+        a *= 0.50;
+        v += valueNoise(p) * a;
+        p = p * 2.07 + vec2(7.4, 53.6);
+        a *= 0.50;
+        v += valueNoise(p) * a;
+        return v;
+    }
+    void gustMist(inout vec3 rgb,vec3 eye,vec3 ray,float depth,vec3 origin,vec3 axis,vec3 state,vec3 shield){
+        float t=state.x;
+        float len=min(state.y,1000.0*t);
+        if(len<1.0) return;
+        vec3 rel=eye-origin;
+        float axial=dot(rel,axis);
+        float rate=dot(ray,axis);
+        float start=0.0;
+        float finish=min(depth,length(rel)+len+90.0);
+        if(abs(rate)>0.0001){
+            float a=-axial/rate;
+            float b=(len-axial)/rate;
+            start=max(start,min(a,b));
+            finish=min(finish,max(a,b));
+        }else if(axial<0.0 || axial>len) return;
+        vec3 r=ray-axis*rate;
+        vec3 o=rel-axis*axial;
+        float rr=dot(r,r);
+        float k=dot(r,o);
+        float width=state.z+12.0+len*0.22;
+        float disc=k*k-rr*(dot(o,o)-width*width);
+        if(disc<0.0) return;
+        if(rr>0.00001){
+            float w=sqrt(disc);
+            start=max(start,(-k-w)/rr);
+            finish=min(finish,(-k+w)/rr);
+        }
+        if(finish<=start) return;
+        vec3 side=abs(axis.z)<0.999 ? normalize(vec3(axis.y,-axis.x,0.0)) : vec3(1,0,0);
+        vec3 up=cross(side,axis);
+        float steps=uWindSamples;
+        float projScale=abs(omw.projectionMatrix[1][1]);
+        if(steps<=8. && projScale>.001 && omw.rcpResolution.y>0.){
+            float pixels=width*projScale/max(.00001,omw.rcpResolution.y*max(1.,length(rel)-len));
+            steps=min(steps,ceil(mix(4.,8.,smoothstep(4.,20.,pixels))));
+        }
+        float stride=(finish-start)/steps;
+        float fog=0.0;
+        float light=0.0;
+        int firstStep=0;
+        int endStep=int(min(16.,steps));
+        if(rr>.0001){
+            float slope=sqrt(rr);
+            float bias=k/slope;
+            float radius0=state.z+19.2+.316*axial;
+            float loRate=slope+.316*rate;
+            float hiRate=slope-.316*rate;
+            if(loRate>.0001)firstStep=int(clamp(floor(((-radius0-bias)/loRate-start)/stride),0.,steps));
+            if(hiRate>.0001)endStep=int(clamp(ceil(((radius0-bias)/hiRate-start)/stride),0.,steps));
+        }
+        for(int i=firstStep;i<endStep;++i){
+            float d=start+(float(i)+0.5)*stride;
+            vec3 p=rel+d*ray;
+            float along=dot(p,axis);
+            float spread=state.z*(1.0-smoothstep(0.0,126.0,along));
+            float radius=5.0+along*0.20;
+            vec2 q=vec2(dot(p,side),dot(p,up));
+            q.y-=min(11.0,along*0.145);
+            float support=spread+1.58*radius+.01;
+            if(dot(q,q)>support*support)continue;
+            if(along<=0. || along>=len || t>=4.+along/1000.)continue;
+            if(shield.y>=1. && along>=shield.x+4.)continue;
+            float flow=along-285.0*t;
+            vec2 curl=vec2(sin(flow*0.046+q.y*0.09+q.x*0.034),cos(flow*0.067+q.x*0.08));
+            q+=curl*radius*0.15;
+            float left=length(q-vec2(spread,0.0));
+            float right=length(q+vec2(spread,0.0));
+            float blend=max(0.001,min(radius*0.8,spread));
+            float overlap=max(blend-abs(left-right),0.0);
+            float radial=(min(left,right)-0.25*overlap*overlap/blend)/radius;
+            if(radial>=1.15) continue;
+            float edge=1.0-smoothstep(0.18,1.15,radial);
+            float plume=fbm(q*0.045+vec2(flow*0.014,-flow*0.007)+curl*0.36);
+            float vapor=smoothstep(0.26,0.77,plume);
+            float strand=valueNoise(q*0.21+vec2(flow*0.039,flow*0.017));
+            float density=edge*(0.04+vapor*vapor+0.72*strand*strand*vapor);
+            density*=1.-shield.y*smoothstep(shield.x-4.,shield.x+4.,along);
+            density*=smoothstep(0.0,7.0,along)*(1.0-smoothstep(mix(len*.73,max(0.,len-6.),shield.y),len,along));
+            density*=smoothstep(0.0,0.15,4.0-t+along/1000.0);
+            float w=density*stride/(radius+7.0);
+            fog+=w;
+            light+=w*strand;
+        }
+        float opacity=1.0-exp(-fog*(0.5+0.96*(1.0-abs(rate))));
+        rgb=mix(rgb,vec3(0.80,0.87,0.91)*(0.72+0.35*light/max(fog,0.001)),opacity);
+    }
+    float detd_lightLevel(vec3 base){
+        const vec3 weights=vec3(.213,.715,.072);
+        float localLight=smoothstep(.018,.36,dot(base,weights));
+        float ambient=smoothstep(.06,.53,dot(omw.ambientColor.rgb,weights));
+        float sky=ambient*.55;
+        if(!omw.isInterior){
+            float day=smoothstep(4.8,8.1,omw.gameHour)*(1.-smoothstep(16.9,20.2,omw.gameHour));
+            sky=day*(.53+.31*clamp(omw.sunVis,0.,1.)+.16*ambient);
+        }
+        return clamp(max(localLight,sky*(.52+.48*localLight)),0.,1.);
+    }
+    vec3 detd_frostLight(vec3 base,vec3 ice){
+        vec3 delta=ice-base;
+        if(uAdaptive<=0. || !any(greaterThan(delta,vec3(0.))))return ice;
+        float level=detd_lightLevel(base);
+        float warm=smoothstep(.025,.25,base.r-base.b);
+        vec3 tint=mix(vec3(.79,.88,1.),vec3(1.),level);
+        tint=mix(tint,vec3(1.,.79,.58),warm*.69);
+        vec3 gain=tint*(.14+.86*level);
+        return ice-max(delta,vec3(0.))*(vec3(1.)-gain)*uAdaptive;
+    }
+    void main() {
+        vec2 uv=omw_TexCoord;
+        vec4 scene=omw_GetLastShader(uv);
+        vec3 uncoated=scene.rgb;
+        vec3 eye=omw.eyePos.xyz;
+        vec3 delta=worldPosAt(uv)-eye;
+        vec3 ray=normalize(delta);
+        float z=length(delta);
+        {
+            int used=(uGust3.y>0.)?3:(uGust2.y>0.)?2:(uGust1.y>0.)?1:0;
+            for(int slot=1;slot<=used;++slot){
+                vec3 duMistOrigin=uMistOrigin1;
+                vec3 duMistAxis=uMistAxis1;
+                vec3 duGust=uGust1;
+                vec3 duBoundary=uBoundary1;
+                if(slot==2){
+                    duMistOrigin=uMistOrigin2;
+                    duMistAxis=uMistAxis2;
+                    duGust=uGust2;
+                    duBoundary=uBoundary2;
+                }
+                else if(slot==3){
+                    duMistOrigin=uMistOrigin3;
+                    duMistAxis=uMistAxis3;
+                    duGust=uGust3;
+                    duBoundary=uBoundary3;
+                }
+                if(duGust.y>0.) gustMist(scene.rgb,eye,ray,z,duMistOrigin,duMistAxis,duGust,duBoundary);
+            }
+        }
+        scene.rgb=detd_frostLight(uncoated,scene.rgb);
+        omw_FragColor=scene;
+    }
+}
+technique {
+    passes = ice_wind;
+    version = "0.1";
+    description = "Ice Splinters";
+    author = "DetailDevil / OpenAI";
+    hdr = true;
+    dynamic = true;
+    flags = hidden;
+}

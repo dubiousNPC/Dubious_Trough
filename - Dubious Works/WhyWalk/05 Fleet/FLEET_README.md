@@ -175,6 +175,35 @@ wind is blowing. The ship heels to leeward with the wind abeam and canvas set.
 `I.WhyWalkFleet` (version 2) added `getWind()` and `setWind(from, speed,
 frozen)`; frozen holds the wind until it is set again without it.
 
+### The wind in the sky (2026-12-27, OpenMW 0.52)
+
+OpenMW 0.52's weather records carry a storm direction: every weather's
+clouds drift along it, a storm's particles blow along it, and an actor facing
+into it in a storm staggers. Fleet now draws its wind there:
+
+- **Fleet draws the sky** (setting **Wind direction: Fleet**, the default).
+  Once a second outdoors, Fleet writes its wind into the current and next
+  weather's storm direction, only when it has changed. The clouds blow from
+  where the HUD says, and so does a blizzard's snow.
+- **Ash storm and blight: Fleet takes the sky's wind.** OpenMW's own
+  `omw/weather.lua` points these away from Red Mountain on every frame, so
+  Fleet sails by that wind and never writes those two.
+- **Another mod turning the sky** (Dynamic Storm Winds, for one): when a
+  record no longer holds what Fleet wrote, Fleet logs it once, stops writing,
+  and sails by the sky's direction for the rest of the session. Changing the
+  setting makes it look again.
+- **Wind direction: the sky** makes Fleet sail by the sky's direction always.
+  The records Fleet changed go back to what they were, where they still hold
+  Fleet's value. In vanilla every weather blows from the south.
+- The speed is still the weather's (`getCurrentWindSpeed`).
+- Fleet saves what it wrote and what was there before. After a load it keeps
+  only the entries the records still hold, so a load is never taken for
+  another mod.
+
+`I.WhyWalkFleet` version 5: `getWind()` adds `drawnBy`, which is `'fleet'`, or
+why Fleet is taking the sky's wind: `'setting'`, `'other mod'` or
+`'red mountain'`.
+
 ## The crew (tier 0)
 
 Each ship carries Stormrider's crew number of deckhands: clones of plain

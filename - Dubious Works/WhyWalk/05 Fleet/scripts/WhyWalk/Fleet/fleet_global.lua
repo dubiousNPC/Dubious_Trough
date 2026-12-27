@@ -106,6 +106,25 @@ local later = {}         -- { at = sim time, fn }
 local wind = windm.new(math.random)
 local windT = 0
 local WIND_PERIOD = 1    -- s between looks at the weather
+
+-- THE SKY (2026-12-27). Fleet's wind is drawn in the sky: its direction goes
+-- into the current and next weather records' stormDirection (OpenMW 0.52), so
+-- the clouds drift with the wind you sail by, and a blizzard's snow with them.
+-- Fleet takes the wind from the sky instead (getCurrentStormDirection):
+--   * with the setting Wind direction: the sky (another mod draws it, e.g.
+--     Dynamic Storm Winds);
+--   * in an ash storm or blight, which OpenMW's own omw/weather.lua points away
+--     from Red Mountain on every frame;
+--   * once another mod writes a record Fleet drew (it no longer holds what
+--     Fleet wrote): Fleet says so once and stops writing, rather than fight it.
+-- Handing the sky back restores what Fleet changed, where it still holds
+-- Fleet's value. `written`/`original` are saved, so a load is not taken for
+-- another mod.
+local windSource = 'fleet'  -- the setting: 'fleet' or 'sky'
+local skyTaken = false      -- another mod writes the direction (this session)
+local written = {}          -- weather id -> { x, y } Fleet last wrote
+local original = {}         -- weather id -> { x, y } before Fleet's first write
+local releaseSky            -- defined with the wind update, below
 local lastBoard = -1e9
 local rosterDue = true   -- the player script learns its hulls after a load
 
@@ -751,6 +770,12 @@ end
 local function onSettings(data)
     local p = playerOf(data)
     if p then anchorAnywhere[p.id] = data.anchorAnywhere == true end
+    local src = data.windSource == 'sky' and 'sky' or 'fleet'
+    if src ~= windSource then
+        windSource = src
+        skyTaken = false   -- asked again: Fleet looks afresh
+        if src == 'sky' then releaseSky() end
+    end
 end
 
 -- The tiller: the rudder, and backing her with the sails furled.
@@ -1012,8 +1037,52 @@ local function runRemovals()
     removals = keep
 end
 
+local function holds(rec, w)
+    local d = rec.stormDirection
+    return math.abs(d.x - w.x) < 0.02 and math.abs(d.y - w.y) < 0.02
+end
+
+-- Give the sky back: each record Fleet wrote goes back to what it was, where
+-- it still holds Fleet's value (another mod's value is left alone).
+releaseSky = function()
+    for id, w in pairs(written) do
+        local rec = core.weather.records[id]
+        local o = original[id]
+        if rec and o and holds(rec, w) then rec.stormDirection = util.vector3(o.x, o.y, 0) end
+    end
+    written, original = {}, {}
+end
+
+-- Draw the wind in one record; false when another mod has written it since.
+local function drawSky(rec)
+    if not rec or windm.RED_MOUNTAIN_STORMS[rec.recordId] then return true end
+    local id = rec.recordId
+    local w = written[id]
+    if w and not holds(rec, w) then return false end
+    local x, y = windm.toStorm(wind.from)
+    if w and math.abs(w.x - x) < 1e-4 and math.abs(w.y - y) < 1e-4 then return true end
+    if not original[id] then
+        local d = rec.stormDirection
+        original[id] = { x = d.x, y = d.y }
+    end
+    rec.stormDirection = util.vector3(x, y, 0)
+    written[id] = { x = x, y = y }
+    return true
+end
+
+-- Who draws the wind now: 'fleet', or the sky and why ('setting', 'other mod',
+-- 'red mountain').
+local function windOwner(current, nextW)
+    if windSource == 'sky' then return 'setting' end
+    if skyTaken then return 'other mod' end
+    local R = windm.RED_MOUNTAIN_STORMS
+    if (current and R[current.recordId]) or (nextW and R[nextW.recordId]) then return 'red mountain' end
+    return 'fleet'
+end
+local lastOwner = 'fleet'
+
 -- The wind follows the weather where the player is, outdoors; indoors it
--- keeps what it had.
+-- keeps what it had. Then it is drawn in the sky, or taken from it.
 local function updateWind(dt)
     windT = windT - dt
     if windT > 0 then return end
@@ -1022,9 +1091,25 @@ local function updateWind(dt)
     local cell = player and player.cell
     if not cell or not (cell.isExterior or cell:hasTag('QuasiExterior')) then return end
     local current = core.weather.getCurrent(cell)
+    local nextW = core.weather.getNext(cell)
     local region = cell.region
     windm.update(wind, core.getGameTime() / 3600, current and current.recordId or nil,
         core.weather.getCurrentWindSpeed(cell), region ~= nil and region ~= '', math.random)
+    local owner = windOwner(current, nextW)
+    if owner == 'fleet' and not (drawSky(current) and drawSky(nextW)) then
+        skyTaken = true
+        written, original = {}, {}   -- the other mod's now: nothing of Fleet's to give back
+        print('[WhyWalk Fleet] another mod sets the wind direction in the sky: Fleet sails by it')
+        owner = 'other mod'
+    end
+    if owner ~= 'fleet' and not wind.frozen then
+        local d = core.weather.getCurrentStormDirection(cell)
+        if d then
+            wind.from = windm.fromStorm(d.x, d.y)
+            wind.target = wind.from
+        end
+    end
+    lastOwner = owner
 end
 
 local function onUpdate(dt)
@@ -1050,7 +1135,7 @@ end
 -- ---------------------------------------------------------------------------
 local function onSave()
     local saved = { hullRecords = hullRecords, crewRecords = crewRecords, fleet = {},
-                    wind = windm.save(wind) }
+                    wind = windm.save(wind), sky = { written = written, original = original } }
     for i, ship in ipairs(fleet) do
         saved.fleet[i] = { id = ship.id, hullId = ship.hullId, name = ship.name,
                            object = ship.object, crew = ship.crew, hp = ship.hp,
@@ -1071,6 +1156,20 @@ local function onLoad(data)
     hullRecords = (data and data.hullRecords) or {}
     crewRecords = (data and data.crewRecords) or {}
     wind = windm.load(data and data.wind, math.random)
+    -- what Fleet drew before the save, where the records still hold it (if a
+    -- load put the records back, there is nothing of Fleet's in them)
+    written, original, skyTaken = {}, {}, false
+    local sky = data and data.sky
+    if type(sky) == 'table' and type(sky.written) == 'table' and type(sky.original) == 'table' then
+        for id, w in pairs(sky.written) do
+            local rec = core.weather.records[id]
+            local o = sky.original[id]
+            if rec and type(w) == 'table' and type(o) == 'table' and holds(rec, w) then
+                written[id] = { x = w.x, y = w.y }
+                original[id] = { x = o.x, y = o.y }
+            end
+        end
+    end
     windT = 0
     fleet = {}
     for _, s in ipairs((data and data.fleet) or {}) do
@@ -1100,7 +1199,7 @@ end
 return {
     interfaceName = 'WhyWalkFleet',
     interface = {
-        version = 4,
+        version = 5,
         ---Is this object one of the player's hulls?
         isFleetHull = function(object) return shipOfObject(object) ~= nil end,
         ---Is a ship under way (a session running: her anchor weighed, or
@@ -1126,8 +1225,10 @@ return {
         ---The wind: `from` (radians, the way it blows from; 0 = north,
         ---clockwise), `speed` (Stormrider's scale, about 0-7) and the compass
         ---quarter it blows from.
+        ---v5: `drawnBy` is 'fleet' when Fleet draws its wind in the sky, else why
+        ---it takes the sky's: 'setting', 'other mod' or 'red mountain'.
         getWind = function()
-            return { from = wind.from, speed = wind.speed, quarter = windm.quarter(wind.from) }
+            return { from = wind.from, speed = wind.speed, quarter = windm.quarter(wind.from), drawnBy = lastOwner }
         end,
         ---Set the wind. `frozen` holds it there (no weather or hourly swing)
         ---until set again without it: for tests and for other mods' events.

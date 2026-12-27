@@ -1,0 +1,316 @@
+uniform_vec4 uPathBlocks {
+    size = 54;
+    static = false;
+}
+uniform_vec4 uArcShape {
+    size = 64;
+    static = false;
+}
+uniform_float uFastChannels {
+    default = 1.0;
+    static = false;
+}
+uniform_vec3 uStart1 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uLeft1 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uThird1 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uEnd1 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_float uTime1 { default = -1.0; static = false; }
+uniform_float uSustain1 { default = 0.0; static = false; }
+uniform_float uSeed1 { default = 0.0; static = false; }
+uniform_float uTier1 { default = 2.0; static = false; }
+uniform_vec3 uStart2 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uLeft2 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uThird2 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uEnd2 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_float uTime2 { default = -1.0; static = false; }
+uniform_float uSustain2 { default = 0.0; static = false; }
+uniform_float uSeed2 { default = 0.0; static = false; }
+uniform_float uTier2 { default = 2.0; static = false; }
+uniform_vec3 uStart3 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uLeft3 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uThird3 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uEnd3 { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_float uTime3 { default = -1.0; static = false; }
+uniform_float uSustain3 { default = 0.0; static = false; }
+uniform_float uSeed3 { default = 0.0; static = false; }
+uniform_float uTier3 { default = 2.0; static = false; }
+uniform_vec3 uChargeRight { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uChargeLeft { default = vec3(0.0,0.0,0.0); static = false; }
+uniform_vec3 uChargeForward { default = vec3(0.0,1.0,0.0); static = false; }
+uniform_float uChargeTime { default = -1.0; static = false; }
+uniform_float uChargeTier { default = 2.0; static = false; }
+fragment lightning_bolt {
+    omw_In vec2 omw_TexCoord;
+    float hash(float n, float seed) {
+        return fract(sin(n * 127.1 + seed * 19.19) * 43758.5453);
+    }
+
+    float sq(float x) { return x * x; }
+
+    vec3 worldPosAt(vec2 uv) {
+        float depth = omw_GetDepth(uv);
+        #if (OMW_REVERSE_Z == 1)
+            float z = 1.0 - depth;
+        #else
+            float z = depth * 2.0 - 1.0;
+        #endif
+        vec4 p = omw.invViewMatrix * (omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0));
+        if (depth >= 0.999999 || abs(p.w) < 0.0000001) {
+            vec4 d = omw.invViewMatrix * ((omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0)) * vec4(1.0, 1.0, 1.0, 0.0));
+            return omw.eyePos.xyz + normalize(d.xyz) * 100000000.0;
+        }
+        return p.xyz / p.w;
+    }
+
+    vec2 raySegmentPosition(vec3 eye, vec3 ray, vec3 a, vec3 b, out vec3 closest) {
+        vec3 u = b - a;
+        vec3 w = a - eye;
+        float aa = dot(u, u);
+        float bb = dot(u, ray);
+        float s = clamp((bb * dot(ray, w) - dot(u, w)) / max(aa - bb * bb, 0.00001), 0.0, 1.0);
+        vec3 p = a + u * s;
+        closest = p;
+        float t = max(dot(p - eye, ray), 0.0);
+        return vec2(length(p - eye - ray * t), t);
+    }
+
+    vec2 raySegment(vec3 eye, vec3 ray, vec3 a, vec3 b) {
+        vec3 closest;
+        return raySegmentPosition(eye, ray, a, b, closest);
+    }
+
+
+    float detd_noise1(float x,float seed) {
+        float i=floor(x);
+        float f=fract(x);
+        return mix(hash(i,seed),hash(i+1.0,seed),f*f*(3.0-2.0*f))*2.0-1.0;
+    }
+    vec4 arcKnot(int index,float offset){
+        int n=index+int(floor(offset));
+        int a=n-64*(n/64);
+        int b=a==63?0:a+1;
+        return mix(uArcShape[a],uArcShape[b],smoothstep(0.,1.,fract(offset)));
+    }
+    float filament(vec3 eye,vec3 ray,float depth,vec3 a,vec3 b,float width,float strength) {
+        vec2 h=raySegment(eye,ray,a,b);
+        if(h.y>depth+2.0 || h.y<2.0) return 0.0;
+        float w=max(width,h.y*0.00042);
+        float x=h.x/w;
+        if(x>9.0) return 0.0;
+        return strength*(2.5*exp(-x*x*2.7)+0.40*exp(-x*x*0.095)+0.09*exp(-x*x*0.024));
+    }
+    float forkArc(vec3 eye,vec3 ray,float depth,vec3 root,vec3 tip,vec3 side,vec3 up,float seed,float time,float growth,float width,float bend) {
+        if(growth<=0.0) return 0.0;
+        vec2 bound=raySegment(eye,ray,root,tip);
+        if(bound.x>1.5*bend+9.0+bound.y*0.004) return 0.0;
+        float energy=0.0;
+        vec3 p=root;
+        for(int j=0;j<6;j++) {
+            float k=float(j)/6.0;
+            if(k>=growth) break;
+            float u=float(j+1)/6.0;
+            float x=u-time*2.1;
+            vec3 q=mix(root,tip,u)+sin(u*3.14159265)*bend*(side*detd_noise1(x*12.0,seed+7.0)+up*detd_noise1(x*15.0,seed+17.0));
+            vec3 endP=mix(p,q,clamp((growth-k)*6.0,0.0,1.0));
+            float taper=mix(1.0,0.22,k);
+            energy=max(energy,taper*filament(eye,ray,depth,p,endP,width*taper,1.0));
+            p=q;
+        }
+        return energy;
+    }
+    float handArcs(vec3 eye,vec3 ray,float depth,vec3 a,vec3 axis,vec3 side,vec3 up,float time,float seed) {
+        vec3 delta=a-eye;
+        float along=dot(delta,ray);
+        float r=length(delta-ray*max(along,0.0));
+        if(along<2.0 || along>depth+10.0 || r>25.0+along*0.004) return 0.0;
+        float glow=0.30*exp(-r*r/36.0)*(0.65+0.35*sin(time*42.0+seed));
+        for(int j=0;j<3;j++) {
+            float id=float(j)+seed;
+            float phase=hash(float(j),seed)*6.2831853+time*(2.0+float(j));
+            vec3 lateral=side*cos(phase)+up*sin(phase);
+            vec3 start=a+lateral*2.0;
+            vec3 tip=a+axis*(5.0+8.0*hash(4.0,id))+lateral*(4.0+5.0*hash(6.0,id));
+            glow=max(glow,0.55*forkArc(eye,ray,depth,start,tip,side,up,id,time,1.0,0.36,3.0));
+        }
+        return glow;
+    }
+    vec3 forcePalette(float energy) {
+
+
+        vec3 halo=vec3(0.16,0.42,1.0);
+        vec3 inner=vec3(0.48,0.52,1.0);
+        vec3 core=vec3(0.97,0.97,1.0);
+        vec3 tint=mix(halo,inner,smoothstep(0.10,0.62,energy));
+        tint=mix(tint,core,smoothstep(0.58,1.95,energy));
+        return tint*energy;
+    }
+    vec3 tileRay;
+    float tileAngle;
+    float distantDetail;
+    bool tileHits(vec3 a,vec3 b,vec3 eye,float r){
+        vec3 mid=.5*(a+b)-eye;
+        float z=dot(mid,tileRay);
+        float radius=.5*length(a-b)+r;
+        vec3 gap=mid-tileRay*z;
+        float limit=radius+tileAngle*(max(z,0.)+radius);
+        return dot(gap,gap)<=limit*limit;
+    }
+    vec3 bolt(vec3 eye,vec3 ray,float depth,vec3 a,vec3 b,float t,float seed,float sustain,float spreadScale,int branches,float intensity,int pathBase) {
+        float len=length(b-a);
+        if(t<0.0 || (sustain<0.5 && t>=1.20) || len<1.0) return vec3(0.0);
+        vec2 bound=raySegment(eye,ray,a,b);
+        if(bound.x>spreadScale*min(850.0,len*0.36)+30.0+bound.y*0.004) return vec3(0.0);
+        vec3 axis=(b-a)/len;
+        vec3 side=normalize(cross(axis,abs(axis.z)>0.9?vec3(0,1,0):vec3(0,0,1)));
+        vec3 up=cross(axis,side);
+        float growth=clamp(t/0.085,0.0,1.0);
+        float fade=sustain>0.5?1.0:1.0-smoothstep(1.085,1.20,t);
+        float energy=handArcs(eye,ray,depth,a,axis,side,up,t,seed);
+        bool fast=uFastChannels>.5;
+        int blocks=fast?4:6;
+        int stepSize=fast?2:1;
+        float count=float(blocks*6);
+        float offset=uPathBlocks[pathBase].w;
+        float bend=min(205.,len*.102)*spreadScale;
+        float angle=seed*2.39+t*1.7;
+        vec3 sx=(side*cos(angle)+up*sin(angle))*bend;
+        vec3 sy=(up*cos(angle)-side*sin(angle))*bend;
+        vec3 first=a;
+        for(int block=0;block<blocks;++block){
+            int base=block*6;
+            float lo=float(base)/count;
+            if(lo>=growth)break;
+            float hi=float(base+6)/count;
+            vec4 knot=uPathBlocks[pathBase+block];
+            vec3 last=mix(a,b,hi)+(sx*knot.x+sy*knot.y)*(4.*hi*(1.-hi));
+            if(block==blocks-1)last=b;
+
+            vec3 p=first;
+            first=last;
+            float margin=12.+.004*max(length(p-eye),length(last-eye));
+            float reach=margin+knot.z*bend;
+            if(tileHits(p,last,eye,reach) && raySegment(eye,ray,p,last).x<=reach){
+            for(int j=1;j<=6;++j){
+                float u=float(base+j)/count;
+                float k=float(base+j-1)/count;
+                if(k>=growth)break;
+                vec4 v=arcKnot((base+j)*stepSize,offset);
+                vec3 q=j==6?last:mix(a,b,u)+(sx*v.x+sy*v.y)*(4.*u*(1.-u));
+                vec3 tip=mix(p,q,clamp((growth-k)*count,0.,1.));
+                energy=max(energy,filament(eye,ray,depth,p,tip,v.z,v.w));
+                p=q;
+            }
+            }
+            if(hi<growth && block<branches && (!fast || block==0) && distantDetail>0.){
+                float pulse=fract(t*3.2+seed+float(block)*.38);
+                float life=smoothstep(.0,.13,pulse)*(1.-smoothstep(.48,.95,pulse));
+                vec3 tip=last+axis*(len*.13)+(sx*knot.y-sy*knot.x)*1.45;
+                energy=max(energy,.55*life*distantDetail*forkArc(eye,ray,depth,last,tip,side,up,seed+hi*67.,t,min(1.,(growth-hi)*7.)*smoothstep(.0,.35,pulse),.40,bend*.24));
+            }
+        }
+        return forcePalette(energy)*fade*intensity;
+    }
+    vec3 tripleBolt(vec3 eye,vec3 ray,float depth,vec3 a,vec3 l,vec3 c,vec3 b,float t,float seed,float sustain,float tier,int slotIndex) {
+        if(t<0.0 || (sustain<0.5 && t>=1.20)) return vec3(0.0);
+        bool divine=tier>3.5;
+        float spreadScale=tier<1.5?0.65:(tier>2.5?1.35:1.0);
+        float intensity=divine?1.38:tier<1.5?0.76:(tier>2.5?1.18:1.0);
+        float pixels=length(b-a)*abs(omw.projectionMatrix[1][1])/(max(.000001,omw.rcpResolution.y)*2.*max(1.,min(length(a-eye),length(b-eye))));
+        distantDetail=omw.rcpResolution.y>0. && abs(omw.projectionMatrix[1][1])>.001?smoothstep(18.,36.,pixels):1.;
+        int strands=(distantDetail<=0. || tier<1.5 || uFastChannels>.5)?2:3;
+        vec3 light=vec3(0.);
+        for(int k=0;k<strands;++k){
+            vec3 source=a;
+            float phase=seed;
+            int forks=divine?4:tier<1.5?2:3;
+            if(k==1){
+                source=l;
+                phase+=31.7;
+                forks=divine?4:tier<1.5?1:tier>2.5?3:2;
+            }else if(k==2){
+                source=c;
+                phase+=71.3;
+                forks=divine?4:tier>2.5?3:2;
+            }
+            light=max(light,bolt(eye,ray,depth,source,b,t,phase,sustain,spreadScale,forks,intensity,slotIndex*18+k*6)*(k<2?1.:.9*distantDetail));
+        }
+        if(divine) {
+            float peak=max(light.r,max(light.g,light.b));
+            light=mix(light*vec3(1.34,0.82,1.14),vec3(peak),0.84*smoothstep(0.42,1.28,peak));
+        }
+        return light;
+    }
+    void main() {
+        vec2 uv=omw_TexCoord;
+        vec4 scene=omw_GetLastShader(uv);
+        vec3 eye=omw.eyePos.xyz;
+        vec3 p=worldPosAt(uv);
+        vec3 ray=normalize(p-eye);
+        float depth=distance(p,eye);
+        vec2 stepUV=omw.rcpResolution;
+        vec2 tile=(floor(uv/max(stepUV*8.,vec2(1e-8)))+.5)*8.*stepUV;
+        vec3 v=(omw.invProjectionMatrix*vec4(tile*2.-1.,0.,1.)).xyz;
+        vec3 halfTile=abs(omw.invProjectionMatrix[0].xyz)*stepUV.x*8.+abs(omw.invProjectionMatrix[1].xyz)*stepUV.y*8.;
+        tileRay=normalize(mat3(omw.invViewMatrix)*v);
+        tileAngle=length(halfTile)/max(.0001,length(v)-length(halfTile));
+        if(stepUV.x<=0. || abs(omw.projectionMatrix[3][3])>.001 || dot(ray,tileRay)<.5){
+            tileRay=ray;
+            tileAngle=.0001;
+        }
+        tileAngle=max(tileAngle,length(ray-tileRay)*1.01)+.0001;
+        vec3 light=vec3(0.0);
+        {
+            int used=(uTime3>=0.)?3:(uTime2>=0.)?2:(uTime1>=0.)?1:0;
+            for(int slot=1;slot<=used;++slot){
+                vec3 duStart=uStart1;
+                vec3 duLeft=uLeft1;
+                vec3 duThird=uThird1;
+                vec3 duEnd=uEnd1;
+                float duTime=uTime1;
+                float duSeed=uSeed1;
+                float duSustain=uSustain1;
+                float duTier=uTier1;
+                if(slot==2){
+                    duStart=uStart2;
+                    duLeft=uLeft2;
+                    duThird=uThird2;
+                    duEnd=uEnd2;
+                    duTime=uTime2;
+                    duSeed=uSeed2;
+                    duSustain=uSustain2;
+                    duTier=uTier2;
+                }
+                else if(slot==3){
+                    duStart=uStart3;
+                    duLeft=uLeft3;
+                    duThird=uThird3;
+                    duEnd=uEnd3;
+                    duTime=uTime3;
+                    duSeed=uSeed3;
+                    duSustain=uSustain3;
+                    duTier=uTier3;
+                }
+                light=max(light,tripleBolt(eye,ray,depth,duStart,duLeft,duThird,duEnd,duTime,duSeed,duSustain,duTier,slot-1));
+            }
+        }
+        if(uChargeTime>=0.0 && uChargeTime<0.65) {
+            vec3 axis=normalize(uChargeForward);
+            vec3 side=normalize(cross(axis,vec3(0.0,0.0,1.0)));
+            vec3 up=cross(axis,side);
+            float intensity=smoothstep(0.08,0.48,uChargeTime);
+            float a=handArcs(eye,ray,depth,uChargeRight,axis,side,up,uChargeTime,17.0);
+            float b=handArcs(eye,ray,depth,uChargeLeft,axis,side,up,uChargeTime,43.0);
+            light=max(light,forcePalette(max(a,b))*intensity*(uChargeTier>3.5?1.36:uChargeTier<1.5?0.76:(uChargeTier>2.5?1.18:1.0)));
+        }
+        omw_FragColor=vec4(scene.rgb+light,scene.a);
+    }
+}
+technique {
+    passes = lightning_bolt;
+    version = "0.1";
+    description = "Sustained branching lightning strands from both hands";
+    author = "DetailDevil / OpenAI";
+    hdr = true;
+    dynamic = true;
+    flags = hidden;
+}

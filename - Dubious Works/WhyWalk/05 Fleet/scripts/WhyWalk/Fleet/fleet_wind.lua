@@ -94,6 +94,26 @@ function M.update(w, hours, weather, regionSpeed, hasRegion, rng)
     return changed
 end
 
+-- THE SKY (2026-12-27). OpenMW 0.52's weather records carry a
+-- stormDirection: the cloud layer drifts along it in every weather, a storm's
+-- particles follow it, and an actor facing into it in a storm staggers
+-- (idlestorm). It points the way the wind blows TO; Fleet's `from` is the way
+-- it blows from. These convert between the two (z is always 0).
+
+---The storm vector (x, y) for a wind blowing from `from`.
+function M.toStorm(from)
+    return -math.sin(from), -math.cos(from)
+end
+
+---The `from` angle of a storm vector (x, y).
+function M.fromStorm(x, y)
+    return wrap(math.atan2(-x, -y))
+end
+
+-- The storms OpenMW's own omw/weather.lua points away from Red Mountain on
+-- every frame: Fleet never writes these, it takes their wind from the sky.
+M.RED_MOUNTAIN_STORMS = { ashstorm = true, blight = true }
+
 -- The eight quarters the wind is named by, clockwise from north.
 M.QUARTERS = { 'n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw' }
 

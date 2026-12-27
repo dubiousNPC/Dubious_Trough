@@ -73,6 +73,10 @@ settings_tooltips_name: "Station cards"
 settings_tooltips_description: "At a station aboard, show a card naming it and what its keys do (drawn by SharedTooltip when that mod is installed, else a plain box)."
 settings_anchor_name: "Anchor from anywhere"
 settings_anchor_description: "Activate the hull anywhere aboard (except at the tiller and the mast) to weigh or drop anchor, on every ship. Off: on ships with an anchor fixture, only there."
+settings_wind_source_name: "Wind direction"
+settings_wind_source_description: "Fleet: the wind you sail by is drawn in the sky, so the clouds drift with it (and a blizzard's snow). The sky: Fleet sails by the direction the sky already has, for a mod that turns it (Dynamic Storm Winds, for one). Either way, in an ash storm or blight Fleet sails by the sky's wind (from Red Mountain), and if another mod starts turning the sky Fleet sails by that instead of fighting it."
+fleet: "Fleet"
+sky: "The sky"
 
 # 2026-12-11: the sailing HUD
 settings_hud_show_name: "Sailing HUD"

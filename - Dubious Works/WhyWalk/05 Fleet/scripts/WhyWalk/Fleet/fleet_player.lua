@@ -82,6 +82,10 @@ I.Settings.registerGroup {
           name = 'settings_tooltips_name', description = 'settings_tooltips_description' },
         { key = 'anchorAnywhere', renderer = 'checkbox', default = false,
           name = 'settings_anchor_name', description = 'settings_anchor_description' },
+        -- the wind in the sky (2026-12-27)
+        { key = 'windSource', renderer = 'select', default = 'fleet',
+          argument = { l10n = L10N, items = { 'fleet', 'sky' } },
+          name = 'settings_wind_source_name', description = 'settings_wind_source_description' },
         -- the sailing HUD (2026-12-11)
         { key = 'hudShow', renderer = 'checkbox', default = true,
           name = 'settings_hud_show_name', description = 'settings_hud_show_description' },
@@ -108,7 +112,8 @@ local function setting(key, default)
 end
 
 local function sendSettings()
-    core.sendGlobalEvent(EV.SETTINGS, { player = self.object, anchorAnywhere = setting('anchorAnywhere', false) })
+    core.sendGlobalEvent(EV.SETTINGS, { player = self.object, anchorAnywhere = setting('anchorAnywhere', false),
+        windSource = setting('windSource', 'fleet') })
 end
 
 -- ---------------------------------------------------------------------------
@@ -838,7 +843,7 @@ local function onKeyPress(key)
 end
 
 settings:subscribe(async:callback(function(_, key)
-    if key == nil or key == 'anchorAnywhere' then sendSettings() end
+    if key == nil or key == 'anchorAnywhere' or key == 'windSource' then sendSettings() end
     if (key == nil or tostring(key):find('^hud')) and sailing and lastHudStatus then
         -- the layer changes with the lock: build it afresh
         hideHud(); showHud(lastHudStatus)

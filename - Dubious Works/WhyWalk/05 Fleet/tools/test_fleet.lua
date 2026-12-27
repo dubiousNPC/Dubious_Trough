@@ -250,6 +250,23 @@ local fz = { from = 1, target = 2, speed = 3, weather = 'clear', hour = 5, froze
 windm.update(fz, 9, 'rain', 6, true, seq({ 0.5 }))
 check('frozen: held', fz.from == 1 and fz.speed == 3)
 check('quarters', windm.quarter(0) == 'n' and windm.quarter(math.pi / 2) == 'e' and windm.quarter(-math.pi / 4) == 'nw')
+-- the sky (2026-12-27): the storm vector points the way the wind blows TO
+do
+    local x, y = windm.toStorm(0)            -- from the north: blows south
+    check('sky: a north wind blows toward -y', near(x, 0) and near(y, -1), x .. ',' .. y)
+    x, y = windm.toStorm(math.pi / 2)        -- from the east: blows west
+    check('sky: an east wind blows toward -x', near(x, -1) and near(y, 0), x .. ',' .. y)
+    check("sky: the vanilla (0,1,0) is a wind from the south", near(math.abs(windm.fromStorm(0, 1)), math.pi))
+    local ok = true
+    for deg = -175, 180, 5 do
+        local a = windm.wrap(math.rad(deg))
+        local b = windm.fromStorm(windm.toStorm(a))
+        if math.abs(windm.wrap(b - a)) > 1e-9 then ok = false end
+    end
+    check('sky: from -> storm vector -> from, all round the compass', ok)
+    check('sky: Fleet leaves ashstorm and blight to the engine',
+        windm.RED_MOUNTAIN_STORMS.ashstorm and windm.RED_MOUNTAIN_STORMS.blight and not windm.RED_MOUNTAIN_STORMS.blizzard)
+end
 check('bearings', windm.bearing(0, 0) == 'ahead' and windm.bearing(0, math.pi / 2) == 'stbd_beam'
     and windm.bearing(math.pi, 0) == 'astern' and windm.bearing(0, -math.pi / 4) == 'port_bow')
 local saved = windm.save({ from = 0.3, target = 0.5, speed = 2.5, weather = 'rain', hour = 7 })

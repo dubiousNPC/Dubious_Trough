@@ -1,0 +1,586 @@
+uniform_vec4 uFireGroups {
+    size = 15;
+    static = false;
+}
+uniform_float uGroupFire {
+    default = 0.0;
+    static = false;
+}
+uniform_float uAdaptive {
+    default = 1.0;
+    static = false;
+}
+uniform_float uFastChannels {
+    default = 1.0;
+    static = false;
+}
+uniform_float uLiveCount {
+    default = 0.0;
+    static = false;
+}
+uniform_vec4 uLive {
+    size = 12;
+    static = false;
+}
+uniform_float uSurfaceDelta {
+    default = 0.0;
+    static = false;
+}
+uniform_float uCoolScale {
+    default = 1.0;
+    static = false;
+}
+uniform_float uHeatPower {
+    default = 1.0;
+    static = false;
+}
+uniform_float uSootPower {
+    default = 1.0;
+    static = false;
+}
+uniform_float uSparks {
+    default = 1.0;
+    static = false;
+}
+uniform_float uBurn {
+    default = 1.0;
+    static = false;
+}
+uniform_float uLinger {
+    default = 1.0;
+    static = false;
+}
+uniform_float uFireSmoke {
+    default = 1.0;
+    static = false;
+}
+uniform_float uSmokeTime {
+    default = 3.0;
+    static = false;
+}
+uniform_float uDensity {
+    default = 1.0;
+    static = false;
+}
+uniform_float uQuality {
+    default = 1.0;
+    static = false;
+}
+uniform_float uCount {
+    default = 0.0;
+    static = false;
+}
+uniform_vec4 uFire {
+    size = 60;
+    static = false;
+}
+uniform_vec4 uAxis {
+    size = 60;
+    static = false;
+}
+uniform_vec4 uState {
+    size = 60;
+    static = false;
+}
+fragment detd_combustion_lite {
+    omw_In vec2 omw_TexCoord;
+    vec3 worldPosAt(vec2 uv) {
+        float depth = omw_GetDepth(uv);
+        #if (OMW_REVERSE_Z == 1)
+            float z = 1.0 - depth;
+        #else
+            float z = depth * 2.0 - 1.0;
+        #endif
+        vec4 p = omw.invViewMatrix * (omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0));
+        if (depth >= 0.999999 || abs(p.w) < 0.0000001) {
+            vec4 d = omw.invViewMatrix * ((omw.invProjectionMatrix * vec4(uv * 2.0 - 1.0, z, 1.0)) * vec4(1.0, 1.0, 1.0, 0.0));
+            return omw.eyePos.xyz + normalize(d.xyz) * 100000000.0;
+        }
+        return p.xyz / p.w;
+    }
+    float hash3(vec3 p){
+        p=fract(p*vec3(.1031,.1030,.0973));
+        p+=dot(p,p.yzx+33.33);
+        return fract((p.x+p.y)*p.z);
+    }
+    vec4 corners(vec4 a){
+        a=fract(a*.1031);
+        a*=a+33.33;
+        return fract(a*(a+a));
+    }
+    float detd_noise3(vec3 p){
+        vec3 i=floor(p),f=fract(p);
+        f=f*f*(3.-2.*f);
+        vec4 idx=dot(i,vec3(1.,157.,113.))+vec4(0.,1.,157.,158.);
+        vec4 v=mix(corners(idx),corners(idx+113.),f.z);
+        vec2 w=mix(v.xz,v.yw,f.x);
+        return mix(w.x,w.y,f.y);
+    }
+    const mat3 rot=mat3(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64);
+    float turbulence(vec3 q,float time){
+        return .68*detd_noise3(q)+.32*detd_noise3(rot*q*2.08+vec3(7.5,2.,time*.65));
+    }
+    vec3 blackbody(float h){
+        vec3 c=mix(vec3(.48,.068,.013),vec3(1.35,.405,.095),smoothstep(.0,.32,h));
+        c=mix(c,vec3(1.67,.98,.46),smoothstep(.25,.55,h));
+        return mix(c,vec3(2.15,1.88,1.53),smoothstep(.48,.91,h));
+    }
+    float ember(vec3 q,float t,float seed){
+        q.z-=1.4*t;
+        q.xy+=.15*sin(vec2(1.7,2.1)*q.z+seed+t*3.);
+        vec3 p=q*vec3(6.,6.,2.8);
+        vec3 id=floor(p);
+        float h=hash3(id+seed);
+        if(h<.925) return 0.;
+        vec3 f=fract(p)-.5;
+        f.xy+=.28*sin(vec2(71.,123.)*h);
+        return (1.-smoothstep(.025,.145,length(f*vec3(1.,1.,.31))))*smoothstep(.925,1.,h);
+    }
+    void smoulder(vec3 eye,vec3 ray,float depth,vec3 origin,float h,float age,float left,float seed,inout float vapour,inout float flake){
+        vec3 delta=origin-eye;
+        float dst=dot(delta,ray);
+        if(dst<1. || dst>depth+.58*h)return;
+        vec3 side=vec3(ray.y,-ray.x,0.);
+        side=dot(side,side)<.0001?vec3(1.,0.,0.):normalize(side);
+        vec3 off=(ray*dst-delta)/h;
+        vec2 p=vec2(dot(off,side),dot(off,cross(side,ray)));
+        if(p.y<-.31 || p.y>1.92 || abs(p.x)>1.21)return;
+        float visibility=(1.-smoothstep(.20,.58,(dst-depth)/h))*smoothstep(0.,.78,left);
+        float rise=smoothstep(-.31,.19,p.y)*(1.-smoothstep(.81,1.92,p.y));
+        visibility*=rise*(1.-smoothstep(age*1.25,age*1.25+.4,p.y));
+        float t=age+seed;
+        vec2 uv=vec2(p.x,p.y-.84*t);
+        float eddy=detd_noise3(vec3(uv*2.7,.35*t));
+        float fold=detd_noise3(vec3(uv*6.+eddy*2.,.59*t));
+        float lace=detd_noise3(vec3(uv*15.+fold*2.,t));
+        float billow=smoothstep(.22,.78,.45*eddy+.39*fold+.16*lace);
+        float w=.28+.19*p.y;
+        float x=p.x+.13*p.y*sin(p.y*3.-t*1.9)+.36*(eddy-.5);
+        float coverage=exp(-((abs(x)-.19)*(abs(x)-.19))/(w*w));
+        vapour=max(vapour,visibility*coverage*(.17+.86*billow));
+        vec2 a=vec2(p.x+.07*sin(p.y*5.+t*2.4),p.y-1.11*t)*vec2(8.,6.);
+        vec2 cell=floor(a);
+        float r=hash3(vec3(cell,seed));
+        vec2 q=fract(a)-.5+.24*sin(vec2(31.,89.)*r);
+        float dust=1.-smoothstep(.035,.105,length(q*vec2(.88,1.32)));
+        flake=max(flake,visibility*dust*smoothstep(.61,.93,r)*(1.-smoothstep(.32,.83,abs(p.x))));
+    }
+    float detd_lightLevel(vec3 base){
+        const vec3 weights=vec3(.213,.715,.072);
+        float localLight=smoothstep(.018,.36,dot(base,weights));
+        float ambient=smoothstep(.06,.53,dot(omw.ambientColor.rgb,weights));
+        float sky=ambient*.55;
+        if(!omw.isInterior){
+            float day=smoothstep(4.8,8.1,omw.gameHour)*(1.-smoothstep(16.9,20.2,omw.gameHour));
+            sky=day*(.53+.31*clamp(omw.sunVis,0.,1.)+.16*ambient);
+        }
+        return clamp(max(localLight,sky*(.52+.48*localLight)),0.,1.);
+    }
+    void main() {
+        vec2 uv=omw_TexCoord;
+        vec4 scene=omw_GetLastShader(uv);
+        vec3 eye=omw.eyePos.xyz;
+        vec3 wp=worldPosAt(uv);
+        vec3 ray=normalize(wp-eye);
+        float depth=length(wp-eye);
+        vec3 flames=vec3(0.);
+        float vapour=0.,flake=0.,soot=0.,charred=0.,distort=0.;
+        float px=max(length(dFdx(ray)),length(dFdy(ray)));
+        int groupStart=int(uCount-uGroupFire);
+        int nextGroup=groupStart;
+        for(int i=0;i<int(uCount);++i){
+            if(i==nextGroup){
+                vec4 cluster=uFireGroups[(i-groupStart)/4];
+                nextGroup=i+4;
+                vec3 delta=cluster.xyz-eye;
+                vec3 gap=delta-ray*dot(ray,delta);
+                if(dot(gap,gap)>cluster.w){
+                    i+=3;
+                    continue;
+                }
+            }
+            vec4 src,dir,st;
+            if(i<4 && float(i)<uLiveCount){
+                src=uLive[i]; dir=uLive[i+4]; st=uLive[i+8];
+            }else{
+                src=uFire[i]; dir=uAxis[i]; st=uState[i];
+            }
+            vec3 o=src.xyz,axis=dir.xyz;
+            int kind=int(st.x+.5);
+            float age=st.y,seed=st.z,fade=st.w;
+            float radius=src.w,extent=dir.w;
+            bool jet=kind==2;
+            bool ball=kind==1 || kind==8;
+            bool burst=kind==3;
+            bool dead=kind==6;
+            bool fallen=dead || kind==7;
+            float passThrough=clamp(1.-4.*(st.x-float(kind)),0.,1.);
+            bool body=kind==4 || fallen;
+            bool floorFire=kind==5;
+            float boundary=0.;
+            if(jet && fade<0.){
+                boundary=floor(-fade)-1.;
+                fade=fract(-fade)*8.;
+            }
+            float remaining=fade;
+            if(floorFire){
+                age+=uSurfaceDelta;
+                remaining-=uSurfaceDelta;
+                if(remaining<0.)remaining*=uCoolScale;
+                if(remaining<=-4. && dot(wp-o,wp-o)>=1.85*radius*radius)continue;
+            }
+            if(body || floorFire)fade=smoothstep(0.,body?1.18:2.08,remaining);
+            float t=age+seed;
+            
+            vec3 center=o;
+            float bound=radius;
+            float span=0.;
+            vec3 line=axis;
+            if(jet){
+                span=extent;
+                bound=(radius*1.85+span*.126)*fade;
+            }else if(ball){
+                span=extent;
+                line=-axis;
+                bound=radius*1.85;
+            }else if(burst){
+                center.z+=radius*age*.6;
+                bound=radius*(.31+1.39*(1.-exp(-age*18.)));
+            }else if(body){
+                center.z+=extent*.18;
+                bound=extent*1.53+radius*.4;
+            }else{
+                center+=radius*(axis*.16+vec3(0.,0.,.46));
+                bound=radius*1.52;
+            }
+            vec3 delta=center-eye;
+            float proj=dot(delta,ray);
+            vec3 offset=delta-ray*proj;
+            float along=0.,lat2=1.,best=0.;
+            float d2=dot(offset,offset);
+            if(span>0.){
+                along=dot(line,ray);
+                vec3 lateral=line-ray*along;
+                lat2=dot(lateral,lateral);
+                best=clamp(-dot(offset,lateral)/max(.000001,lat2),0.,span);
+                vec3 sep=offset+lateral*best;
+                d2=dot(sep,sep);
+            }
+            vec3 surface=wp-o;
+            float smokeLeft=remaining+uSmokeTime-3.;
+            if(body && uFireSmoke>0. && smokeLeft>0. && d2<extent*extent*6.25)
+            {
+                float smoke=0.,ashDust=0.;
+                smoulder(eye,ray,depth,o+vec3(0.,0.,extent*(fallen?.08:.36)),extent,age,smokeLeft,seed,smoke,ashDust);
+                vapour=max(vapour,passThrough*smoke);
+                flake=max(flake,passThrough*ashDust);
+            }
+            if(body)fade*=passThrough*uBurn*max(uLinger,smoothstep(2.72,2.88,remaining));
+            if(d2>=bound*bound) continue;
+            float power=burst?exp(-age*5.)*3.1:jet?1.:fade;
+            if(body && fade<=0.)continue;
+            if(floorFire){
+                vec3 rel=surface/radius;
+                float reach=length(rel);
+                if(reach<1.36 && abs(dot(rel,axis))<.24){
+                    float grain=turbulence(rel*4.8+seed,0.);
+                    float mask=1.-smoothstep(.48,1.11,reach+.43*(.5-grain));
+                    mask*=1.-smoothstep(.025,.24,abs(dot(rel,axis)));
+                    float residue=smoothstep(-16.,-7.2,remaining)*smoothstep(0.,.44,age);
+                    float stain=.49+.51*smoothstep(.22,.69,grain);
+                    charred=max(charred,mask*residue*stain*smoothstep(35.,62.,depth));
+                    if(fade>0.)flames+=vec3(.69,.11,.008)*smoothstep(.54,.78,grain)*mask*fade;
+                }
+                if(floorFire && remaining> -4. && proj>0.){
+                    vec3 plume=(ray*proj-(o-eye))/radius;
+                    float air=(1.-smoothstep(.23,1.18,length(plume.xy)))*smoothstep(-.13,.34,plume.z)*(1.-smoothstep(.64,1.85,plume.z));
+                    air*=smoothstep(-.32,.42,(depth-proj)/radius)*smoothstep(-4.,.6,remaining);
+                    distort=max(distort,air*1.6);
+                }
+                if(fade<=0.)continue;
+            }
+            float halfSpan=sqrt(max(0.,bound*bound-d2)/max(.00001,lat2));
+            float start=proj+min(along*span,0.)-bound;
+            float stop=proj+max(along*span,0.)+bound;
+            if(span>0. && lat2>.00001){
+                float middle=proj+best*along;
+                start=max(start,middle-halfSpan-bound);
+                stop=min(stop,middle+halfSpan+bound);
+            }
+            if(jet){
+                float slope=sqrt(lat2)-.154*fade*abs(along);
+                if(slope>.0001){
+                    float limit=(length(o-eye)+radius+14.*fade+.154*fade*length(o-eye))/slope;
+                    stop=min(stop,limit);
+                }
+            }
+            start=max(2.,start);
+            if(stop<=start || depth<=start)continue;
+            int samples=jet?(length(o-eye)<100.?44:36):(ball?25:24);
+            bool fast=true;
+            if(fast){
+                if(floorFire){
+                    float chord=sqrt(max(0.,bound*bound-d2));
+                    start=max(start,proj-chord);
+                    stop=min(stop,proj+chord);
+                    if(start>=stop || start>=depth)continue;
+                    samples=6;
+                }else samples=jet?16:body?9:12;
+            }
+            if(fast && !jet && !ball && omw.rcpResolution.y>0.){
+                float scale=abs(omw.projectionMatrix[1][1]);
+                float pixels=bound*scale/max(.00001,omw.rcpResolution.y*max(1.,length(delta)-bound));
+                if(scale>.001 && pixels<18.)samples=int(min(float(samples),ceil(mix(6.,float(samples),smoothstep(4.,18.,pixels)))));
+            }
+            samples=int(max(6.,float(samples)*uQuality+.5));
+            float stepLen=(stop-start)/float(samples);
+            float curve=jet?smoothstep(.64,.99,along)*(1.-smoothstep(50.,160.,length(o-eye))):0.;
+            vec3 rgb=vec3(0.);
+            float transmission=1.,smoke=0.,spark=0.,heat=0.;
+            vec3 jetRight=jet?normalize(vec3(axis.y,-axis.x,.00001)):vec3(0.);
+            vec3 jetUp=cross(jetRight,line);
+            int firstSample=0;
+            int lastSample=samples;
+            if(floorFire){
+                float facing=dot(ray,axis);
+                if(abs(facing)>.001){
+                    float plane=dot(o-eye,axis);
+                    float lo=(plane-.11*radius)/facing;
+                    float hi=(plane+1.94*radius)/facing;
+                    firstSample=int(clamp(floor((min(lo,hi)-start)/stepLen),0.,float(samples)));
+                    lastSample=int(clamp(ceil((max(lo,hi)-start)/stepLen),0.,float(samples)));
+                }
+            }
+            float enterD=start,leaveD=stop;
+            if(jet || ball){
+                float limit=jet?span+bound*.35:span+1.68*radius;
+                float low=jet?0.:-1.68*radius;
+                float originU=dot(o-eye,line);
+                if(abs(along)>.00001){
+                    float entry=(originU+low)/along;
+                    float exitD=(originU+limit)/along;
+                    enterD=max(start,min(entry,exitD)-.1);
+                    leaveD=min(stop,max(entry,exitD)+.1);
+                }
+                if(jet){
+                    vec3 travel=ray-line*along;
+                    float slope=length(travel);
+                    float widen=.17325*fade;
+                    if(slope>.0001){
+                        float shift=dot(o-eye-line*originU,travel)/slope;
+                        float reach=radius+15.75*fade+.1-widen*originU;
+                        float nearRate=slope+along*widen;
+                        float farRate=slope-along*widen;
+                        if(nearRate>.0001)enterD=max(enterD,(shift-reach)/nearRate);
+                        if(farRate>.0001)leaveD=min(leaveD,(shift+reach)/farRate);
+                    }
+                }
+                if(enterD>leaveD)lastSample=0;
+                else if(curve==0.){
+                    firstSample=int(max(0.,floor((enterD-start)/stepLen)));
+                    lastSample=int(min(float(samples),ceil((leaveD-start)/stepLen)));
+                }
+            }
+            if(curve>0. && lastSample>0){
+                float spanD=stop-start;
+                float lo=clamp((enterD-start)/spanD,0.,1.);
+                float hi=clamp((min(leaveD,depth+1.62*stepLen)-start)/spanD,0.,1.);
+                firstSample=int(max(float(firstSample),floor(lo*float(samples))));
+                lastSample=int(min(float(lastSample),ceil(pow(hi,1./3.)*float(samples))+1.));
+            }else if(depth<stop){
+                lastSample=int(min(float(lastSample),ceil((depth-start)/stepLen)+2.));
+            }
+            for(int j=firstSample;j<lastSample;++j){
+                if(transmission<.008)break;
+                float f=(float(j)+.5)/float(samples);
+                float dst=mix(start,stop,mix(f,f*(.056+.944*f*f),curve));
+                if(curve>0. && dst<enterD)continue;
+                if(curve>0. && dst>leaveD)break;
+                float ds=stepLen*mix(1.,.056+2.832*f*f,curve);
+                float visible=1.-smoothstep(-.56,.56,(dst-depth)/ds);
+                if(visible<=0.)break;
+                vec3 v=ray*dst-(o-eye);
+                float r=radius;
+                vec3 q=v/r;
+                float shape=0.,strength=fade,smokeMask=0.,filterWidth=0.;
+                vec3 field;
+                if(jet || ball){
+                    float u=dot(v,line);
+                    if(jet){
+                        if(u<0. || u>span+bound*.35)continue;
+                        vec3 right=jetRight;
+                        float forks=radius*(1.-smoothstep(0.,103.,u));
+                        r=(3.9+.077*u+3.1*smoothstep(5.,80.,u))*fade;
+                        vec3 side=v-line*u;
+                        float maxSide=forks+2.25*r;
+                        if(dot(side,side)>maxSide*maxSide)continue;
+                        float flow=log(1.+u*.015)*5.7-7.4*t;
+                        float curl=detd_noise3(vec3(flow*.68,seed,age))-.5;
+                        side.z-=r*(.39*curl+.16*sin(flow*1.6));
+                        side+=right*r*.32*(detd_noise3(vec3(seed,flow,age))-.5);
+                        float a=length(side-right*forks)/r;
+                        float b=length(side+right*forks)/r;
+                        float joinWeight=max(0.,1.-abs(a-b)/.38);
+                        float radial=min(a,b)-.095*joinWeight*joinWeight;
+                        if(radial>=1.80)continue;
+                        float endFade=(1.-smoothstep(boundary>0.?span-5.:span*.88,span+r*.32,u))*mix(1.,passThrough,smoothstep(boundary-5.,boundary+5.,u));
+                        float pulse=detd_noise3(vec3(flow*.93,seed,age*.5));
+                        shape=1.02-.88*radial+(.6*pulse-.30)*smoothstep(38.,320.,u)-.16*smoothstep(80.,660.,u);
+                        field=side/r*2.23+line*flow;
+                        float split=smoothstep(88.,326.,u);
+                        shape+=split*(pulse-.55)*.76;
+                        shape-=.21*(1.-smoothstep(8.,65.,u))*radial;
+                        if(uSparks>0. && split>0. && endFade>0. && radial<1.8){
+                        vec3 motes=vec3(dot(side,right),dot(side,jetUp),u-510.*age);
+                        motes*=vec3(.155,.155,.031);
+                        float h=hash3(floor(motes)+seed);
+                        vec3 subcell=fract(motes)-.5;
+                        subcell.xy+=.23*sin(vec2(31.,87.)*h);
+                        spark=max(spark,visible*smoothstep(.72,1.,h)*(1.-smoothstep(.025,.16,length(subcell*vec3(1.,1.,.32))))*split*endFade*(1.-smoothstep(1.38,1.8,radial)));
+                        }
+                        strength=smoothstep(0.,19.,u)*endFade*(1.-smoothstep(1.18,1.8,radial));
+                        smokeMask=.015*strength;
+                    }else{
+                        float k=clamp(u/max(1.,span),0.,1.);
+                        vec3 side=(v-line*clamp(u,0.,span))/r;
+                        float radial=length(side);
+                        if(radial>1.68)continue;
+                        shape=1.28-1.11*radial-k*.91;
+                        field=(q-line*min(u,span)*.46/r)*1.62-line*t*4.8;
+                        if(span<.1) field=q*1.8-vec3(0.,0.,t*2.5);
+                        smokeMask=.055*k*(1.-smoothstep(.45,1.35,radial));
+                    }
+                }else if(burst){
+                    float stretch=.22+1.01*(1.-exp(-age*17.));
+                    q.z-=age*.64;
+                    q/=stretch;
+                    float l=length(q);
+                    if(l>1.58)continue;
+                    float front=1.-smoothstep(.02,.21,abs(l-.83));
+                    shape=1.28-1.08*l-age*1.49+.31*front;
+                    shape+=.43*exp(-age*10.);
+
+                    field=q*(2.5+.34*age)-vec3(0.,0.,age*2.8);
+                    smokeMask=.58*smoothstep(.1,.45,age)*(1.-smoothstep(.65,1.34,l));
+                    strength*=1.-smoothstep(.32,.96,age);
+                }else{
+                    float z=q.z;
+                    float radial;
+                    if(body){
+                        z=v.z/extent;
+                        radial=length(q.xy);
+                        if(radial>1.55 || z< -1. || z>1.62)continue;
+                        strength*=smoothstep(-1.,-.74,z)*(1.-smoothstep(1.05,1.55,z))*(1.-smoothstep(1.03,1.53,radial));
+                        shape=.72-.56*radial-.94*max(0.,abs(z-.08)-.38);
+                        shape-=.16*(1.-smoothstep(.0,.45,radial));
+                        if(!dead && remaining<2.88){
+                            float tail=1.-smoothstep(1.82,2.88,remaining);
+                            vec2 side=vec2(axis.y,-axis.x);
+                            float across=dot(q.xy,side);
+                            float front=dot(q.xy,axis.xy);
+                            float level=fallen?-.03:.43;
+                            vec3 limb=vec3(abs(across)-.59,front+.10,(z-level)*1.69);
+                            limb.z+=.12*sign(across);
+                            vec3 hip=vec3(across+.31,front-.29,(z+(fallen?.08:.27))*1.74);
+                            float curl=.105*sin(z*9.-t*5.);
+                            limb.x+=curl;
+                            hip.x-=curl;
+                            float d=min(length(limb),length(hip));
+                            float pocket=1.-smoothstep(.13,.74,d+.13*(1.-smoothstep(.1,1.7,remaining)));
+                            strength*=mix(1.,pocket,tail);
+                            shape=mix(shape,.68*pocket-.09,tail);
+                            if(strength<.001)continue;
+                        }
+                        field=q*vec3(2.1,2.1,1.25);
+                        field.z-=t*4.35;
+                        smokeMask=.125*smoothstep(.22,1.,z)*(1.-smoothstep(.45,1.34,radial));
+                    }else{
+                        float plane=dot(q,axis);
+                        if(plane<-.11 || z< -1.12 || z>1.95)continue;
+                        vec3 across=q-axis*plane;
+                        radial=length(across);
+                        float rise=max(z,plane*.68);
+                        if(radial>1.38 || plane>1.94)continue;
+                        float height=max(0.,rise);
+                        shape=.77-.5*radial-.61*height-.35*max(0.,plane-height);
+                        shape-=.4*max(0.,radial-.78);
+                        shape-=.3*max(0.,-z);
+                        field=q*vec3(3.35,3.35,1.75);
+                        field.z-=t*3.48;
+                        field+=axis*sin(t*2.+q.x*3.)*.14;
+                        smokeMask=.05*smoothstep(.18,1.,height)*(1.-smoothstep(.32,1.,radial));
+                        strength*=smoothstep(-.11,.02,plane);
+                    }
+                    if(uSparks>0. && z>.1 && z<1.6)spark=max(spark,visible*ember(q,t,seed)*smoothstep(.1,.55,z)*(1.-smoothstep(.88,1.6,z))*fade);
+                }
+                if(smokeMask<=0. && (strength<=0. || shape<(ball?-.62:-.79)))continue;
+                field+=vec3(seed*.71,seed*.39,seed);
+                float warp=detd_noise3(field*.69+vec3(t*.6,0.,0.))-.5;
+                filterWidth=smoothstep(.009,.07,px*dst/r);
+                float n,wrinkled;
+                if(fast){
+                    field+=vec3(1.48,-1.13,.82)*warp;
+                    vec3 octave=rot*field*2.08+vec3(7.5,2.,t*.65);
+                    n=.68*detd_noise3(field)+.32*detd_noise3(octave);
+                    wrinkled=n;
+                }else{
+                    field+=vec3(warp,detd_noise3(field*.81+4.)-.5,detd_noise3(field*.66+7.)-.5)*1.48;
+                    n=turbulence(field,t);
+                    wrinkled=n;
+                    if(filterWidth<1.) wrinkled+=.044*(1.-filterWidth)*(detd_noise3(field*9.)-.5);
+                }
+                float fire=shape+(wrinkled-.54)*(ball?1.52:1.88);
+                float shell=1.-smoothstep(.012,.115+.095*filterWidth,abs(fire-.30));
+                float density=smoothstep(.12,.55,fire)*.63+(.59-.27*filterWidth)*shell*smoothstep(.04,.44,shape);
+                float hot=max(0.,fire-.06)+.30*shell+.17*smoothstep(.46,.71,n);
+                float path=min(1.,ds/r);
+                float alpha=1.-exp(-density*strength*path*(ball?3.1:jet?1.58:2.24)*visible);
+                float ash=(body?uFireSmoke:1.)*smokeMask*smoothstep(.39,.75,n)*(1.-min(1.,density))*fade;
+                float dark=min(.95,ash*path*.64*visible);
+                rgb+=transmission*blackbody(hot)*alpha*(.54+.52*density);
+                smoke+=transmission*dark;
+                heat=max(heat,density*strength*visible);
+                transmission*=(1.-alpha)*(1.-dark);
+            }
+            float flicker=.88+.16*detd_noise3(vec3(t*11.,seed,1.));
+            float haze=exp(-d2/(bound*bound)*5.5)*power*smoothstep(0.,bound,depth-start);
+            rgb+=vec3(1.,.28,.045)*haze*(burst?.32:jet?.012:.059)*flicker;
+            rgb+=vec3(1.64,.78,.19)*spark*uSparks;
+            rgb+=vec3(.135,.046,.008)*smoothstep(.018,.73,rgb.r);
+            if(kind==8) rgb=vec3(.39*rgb.r+.5*rgb.g,.23*rgb.r+.69*rgb.g,1.35*rgb.r);
+            flames=max(flames,rgb);
+            soot=max(soot,smoke);
+            distort=max(distort,heat);
+        }
+        if(distort<=.02 && charred+soot+vapour+flake==0. && all(equal(flames,vec3(0.)))){
+            omw_FragColor=scene;
+            return;
+        }
+        vec3 base=scene.rgb;
+        if(uHeatPower>0. && distort>.02){
+            vec3 air=vec3(uv*vec2(54.,22.)-vec2(0.,omw.simulationTime*3.6),omw.simulationTime*1.9);
+            vec2 shift=vec2(detd_noise3(air)-.5,detd_noise3(air+13.)-.5)*vec2(2.4,1.65);
+            distort*=smoothstep(40.,85.,depth);
+            base=mix(base,omw_GetLastShader(clamp(uv+shift*.0021*distort*uHeatPower,vec2(0.),vec2(1.))).rgb,.55);
+        }
+        float shade=1.;
+        if(charred+soot+vapour+flake>0. && uAdaptive>0.)shade=mix(1.,detd_lightLevel(base),uAdaptive);
+        base*=max(.01,1.-mix(.19,.77,shade)*charred*uSootPower);
+        float smokeLight=mix(.22,1.,shade);
+
+        base=mix(base,base*vec3(.42,.31,.25)+vec3(.065,.037,.021)*smokeLight,clamp(soot*uDensity,0.,.48));
+        float charcoal=.065+.24*(1.-smoothstep(.06,.31,dot(base,vec3(.27,.64,.09))));
+        base=mix(base,vec3(1.,.96,.91)*charcoal*smokeLight,min(.85,vapour*uDensity));
+        base=mix(base,vec3(.68,.62,.51)*smokeLight,flake*uSparks);
+        omw_FragColor=vec4(base*exp(-flames.g*1.45)+flames,scene.a);
+    }
+}
+technique {
+    passes = detd_combustion_lite;
+    version = "0.1";
+    description = "Devilish elemental fire";
+    author = "DetailDevil";
+    hdr = true;
+    dynamic = true;
+    flags = hidden;
+}
