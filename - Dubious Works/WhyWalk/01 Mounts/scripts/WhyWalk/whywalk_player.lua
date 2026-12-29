@@ -44,12 +44,16 @@ local DEBUG = false
 -- ---------------------------------------------------------------------------
 -- SETTINGS
 -- ---------------------------------------------------------------------------
--- The page is Core's (registered by Core's ridingAnim.lua); Mounts' strings
--- are its own l10n context. The storage group keeps its name, so settings
--- saved before Mounts left Core are kept.
+-- Mounts' own page. The storage groups keep their names, so settings saved
+-- on the shared WhyWalk page are kept.
 local L10N_CONTEXT   = "WhyWalkMounts"
-local SETTINGS_PAGE  = "WhyWalk"
+local SETTINGS_PAGE  = "WhyWalkCreatures"
 local SETTINGS_GROUP = "SettingsWhyWalkRiding"
+
+I.Settings.registerPage {
+    key = SETTINGS_PAGE, l10n = L10N_CONTEXT,
+    name = "settings_page_name", description = "settings_page_description",
+}
 
 
 -- The Ride hotkey (2026-12-11): mount what you look at, or get off. A Lua
@@ -57,7 +61,7 @@ local SETTINGS_GROUP = "SettingsWhyWalkRiding"
 -- button in the settings below. With "Mount and dismount with" set to
 -- hotkeys, it is the only way on and off, and Activate is left alone.
 local RIDE_TRIGGER = "WhyWalk_Ride"
-if not (input.triggers and input.triggers[RIDE_TRIGGER]) and input.registerTrigger then
+if not input.triggers[RIDE_TRIGGER] then
     input.registerTrigger {
         key = RIDE_TRIGGER, l10n = L10N_CONTEXT,
         name = "trigger_ride_name", description = "trigger_ride_description",
@@ -183,6 +187,20 @@ I.Settings.registerGroup {
             argument    = { integer = true, min = 30, max = 180 },
         },
         {
+            key         = "RIDE_TOOLTIP",
+            name        = "riding_tooltip_name",
+            description = "riding_tooltip_description",
+            renderer    = "checkbox",
+            default     = true,
+        },
+        {
+            key         = "SHOW_HINTS",
+            name        = "riding_hints_name",
+            description = "riding_hints_description",
+            renderer    = "checkbox",
+            default     = true,
+        },
+        {
             key         = "FLY_KEYS",
             name        = "riding_flykeys_name",
             description = "riding_flykeys_description",
@@ -222,15 +240,21 @@ local function allowInteriors()
     return ridingSettings:get("ALLOW_INTERIORS") == true
 end
 
--- getCopy, not get: a table setting read in a local script comes back as
--- USERDATA from get(), so the old `type(set) ~= "table"` test was always true
--- and the player's blacklist was silently empty (suite rule, see the DED
--- review: never type(section:get(k)) == 'table').
+-- getCopy, not get: get() returns a table setting as userdata. Copied once
+-- per change, not per call: a tooltip asks getRideInfo every frame it shows.
+local listCache = {}
 local function idSet(key)
-    local set = ridingSettings:getCopy(key)
-    if type(set) ~= "table" then return {} end
+    local set = listCache[key]
+    if set == nil then
+        set = ridingSettings:getCopy(key)
+        if type(set) ~= "table" then set = {} end
+        listCache[key] = set
+    end
     return set
 end
+ridingSettings:subscribe(async:callback(function(_, key)
+    if key == nil then listCache = {} else listCache[key] = nil end
+end))
 local function blacklistedIds() return idSet("BLACKLIST_IDS") end
 
 -- Lists shipped as YAML (scripts/WhyWalk/config/*.yaml), merged across every
@@ -291,10 +315,8 @@ local function sneaking()
 end
 
 local function categoryEnabled(cat)
-    local set = ridingSettings:getCopy("CATEGORIES")
-    if type(set) ~= "table" then return true end
     -- multiCheckbox stores the l10n keys ("size_tiny")
-    return set["size_" .. cat] ~= false
+    return idSet("CATEGORIES")["size_" .. cat] ~= false
 end
 
 local function categoryFit(cat, mt)
@@ -637,7 +659,7 @@ end
 -- ---------------------------------------------------------------------------
 
 local function hudHidden()
-    return I.UI and I.UI.isHudVisible and not I.UI.isHudVisible()
+    return not I.UI.isHudVisible()
 end
 
 -- ---------------------------------------------------------------------------
@@ -785,6 +807,7 @@ local function requestMount(fromHotkey)
         -- once a session, so the change of key is found, then quietly
         if not chordHinted then
             chordHinted = true
+            if ridingSettings:get("SHOW_HINTS") == false then return end
             ui.showMessage(core.l10n(L10N_CONTEXT)("msg_hold_" .. chordName()))
         end
         return
@@ -1048,13 +1071,13 @@ local function claimsActivate(obj)
     return target ~= nil and (obj == nil or target == obj)
 end
 
--- getRideInfo(obj) (v3, 2026-12-12): what a tooltip can say about riding
+-- getRideInfo(obj): what a tooltip can say about riding
 -- this creature, without a press. { rideable, reason, category, mountType,
 -- tamed, ridden, hint } -- reason when not rideable: 'not_creature',
 -- 'blacklisted', 'not_a_mount' (Free ride off), 'not_tamed' (Only tamed),
 -- 'size_off' (its size switched off); hint is the line to show, localised
 -- ("Sneak + Activate: ride", "Ride hotkey: ride", "Activate: dismount").
-local function getRideInfo(obj)
+local function rideInfo(obj)
     local L = core.l10n(L10N_CONTEXT)
     if not (obj and obj:isValid() and types.Creature.objectIsInstance(obj)) then
         return { rideable = false, reason = 'not_creature' }
@@ -1078,8 +1101,15 @@ local function getRideInfo(obj)
     return { rideable = true, category = cat, mountType = mt, tamed = tamed, hint = hint }
 end
 
+-- v4: no hint while "Riding line in tooltips" is off; the rest still answers.
+local function getRideInfo(obj)
+    local info = rideInfo(obj)
+    if ridingSettings:get("RIDE_TOOLTIP") == false then info.hint = nil end
+    return info
+end
+
 local WhyWalkInterface = {
-    version = 3,
+    version = 4,
     getRideInfo = getRideInfo,
     isMounted = function() return mounted == true end,
     getMount = function() return mounted and currentMount or nil end,

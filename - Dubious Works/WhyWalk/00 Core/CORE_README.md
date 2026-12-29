@@ -5,7 +5,7 @@ sails nothing by itself. It provides the services the modules share:
 
 | service | file | used by |
 |---|---|---|
-| the **WhyWalk settings page** and the camera offset | `ridingAnim.lua` | every module's settings group |
+| the **WhyWalk - Core** settings page (the camera offset), and the settings renderers the modules' blacklists use | `ridingAnim.lua`, `renderers/` | every module |
 | the **rider pin** (`I.WhyWalkRiderPin`): places a carried player each frame, through `WhyWalk.esp`'s MWScript when it is loaded, otherwise by teleport | `whywalk_pin.lua` | Mounts (the saddle), Caravans (the howdah), Shipping and Fleet (the decks) |
 | the **pose server**: rider, pilot, passenger and helm poses on the player | `ridingAnim.lua` | all of them |
 | **animation tables** (pure) | `whywalk_anim.lua` | Mounts, Boats |

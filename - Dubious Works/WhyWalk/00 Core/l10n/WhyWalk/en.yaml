@@ -16,8 +16,8 @@
 # file, so a partial translation is safe to ship.
 
 # --- Settings page -------------------------------------------------------
-settings_page_name: "WhyWalk"
-settings_page_description: "Animated riding and sailing: creatures, boats, caravans, ships."
+settings_page_name: "WhyWalk - Core"
+settings_page_description: "Shared by every WhyWalk module: the camera while riding or aboard. Each installed module has its own WhyWalk page."
 
 # --- Camera group --------------------------------------------------------
 camera_group_name: "Camera offset"

@@ -24,7 +24,7 @@ claim_description: |-
   Rowboats, gondolas and longboats already on the water can be taken. The
   scenery boat is hidden and a working copy put in its place.
 
-help_name: "Show controls when boarding"
+help_name: "Controls message when boarding"
 help_description: "A one-line reminder of the controls each time you take the helm."
 
 mute_name: "Quiet the water"
@@ -38,3 +38,11 @@ msg_far: "You are too far from the boat."
 msg_mounted: "Dismount first."
 msg_foreign: "Another mod is sailing this boat."
 msg_seated: "Get up first."
+msg_blacklisted: "You have set this boat as one you never pilot. Change that in the WhyWalk - Boats settings."
+
+settings_page_name: "WhyWalk - Boats"
+settings_page_description: "Pilot small craft yourself. Needs WhyWalk - Core."
+blacklist_name: "Never pilot these"
+blacklist_description: |-
+  Boats left to the scenery. Enter a record ID (ex_longboat) or a mesh path
+  (x/ex_longboat.nif), one per line; matched without regard to case.

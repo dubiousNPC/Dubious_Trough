@@ -288,13 +288,12 @@ end
 -- ---------------------------------------------------------------------------
 
 local L10N_CONTEXT   = "WhyWalk"
-local SETTINGS_PAGE  = "WhyWalk"
+local SETTINGS_PAGE  = "WhyWalkCore"
 local SETTINGS_GROUP = "SettingsWhyWalkCamera"
 local CAMERA_TAG     = "WhyWalk"
 
--- THE WHYWALK SETTINGS PAGE. Core's: every module (Mounts, Boats, Caravans,
--- Shipping, Fleet) puts its groups on it. Registered here because this is
--- Core's player script; it moved from whywalk_player when Mounts left Core.
+-- Core's own page. Each module registers its own ("WhyWalk - Creatures" ...),
+-- so a module's settings appear only when it is installed.
 I.Settings.registerPage {
     key         = SETTINGS_PAGE,
     l10n        = L10N_CONTEXT,

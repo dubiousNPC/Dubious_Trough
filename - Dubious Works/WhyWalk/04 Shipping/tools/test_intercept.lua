@@ -97,6 +97,7 @@ local uiMode = nil
 local modeStack = {}
 
 local Isettings = {
+    registerPage = function() note('registerPage') end,
     registerGroup = function() note('registerGroup') end,
 }
 
@@ -230,7 +231,12 @@ local SETTINGS = { ANIMATED_TRAVEL = true, SPEED = 1600, ADVANCE_CLOCK = true,
                    PASSENGER_POSE = false }
 package.loaded['openmw.storage'] = {
     playerSection = function()
-        return { get = function(_, k) return SETTINGS[k] end }
+        return { get = function(_, k) return SETTINGS[k] end,
+            getCopy = function(_, k)
+                local v = SETTINGS[k]
+                if type(v) ~= 'table' then return v end
+                local c = {}; for kk, vv in pairs(v) do c[kk] = vv end; return c
+            end }
     end,
 }
 local activationHandlers = {}
@@ -336,6 +342,12 @@ check('the engine travel window is opened for the same shipmaster', sequence():f
 log = {}
 ev.UiModeChanged({ oldMode = nil, newMode = 'Travel' })
 check('that window is NOT intercepted', not sequence():find('removeMode') and not sequence():find('popup:show'), sequence())
+print('the blacklist')
+SETTINGS.BLACKLIST_IDS = { ['baleni salavel'] = true }
+log = {}
+openTravel()
+check('a blacklisted shipmaster keeps the vanilla window', not sequence():find('removeMode') and not sequence():find('popup:show'), sequence())
+SETTINGS.BLACKLIST_IDS = nil
 log = {}
 openTravel()
 check('the next time, the menu is offered again', sequence():find('popup:show') ~= nil, sequence())

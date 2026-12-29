@@ -455,6 +455,7 @@ end
 local station = nil      -- { player, ship, kind = 'tiller' | 'mast' }
 local hauls = {}         -- ship id -> { player, dir, statusT } hauling at anchor
 local anchorAnywhere = {} -- player id -> bool (their setting)
+local blacklist = {}      -- player id -> { npc record id = true } (their setting)
 
 local function hullOf(s) return hulls.HULLS[s.ship.hullId] end
 
@@ -769,7 +770,10 @@ end
 
 local function onSettings(data)
     local p = playerOf(data)
-    if p then anchorAnywhere[p.id] = data.anchorAnywhere == true end
+    if p then
+        anchorAnywhere[p.id] = data.anchorAnywhere == true
+        blacklist[p.id] = data.blacklist or {}
+    end
     local src = data.windSource == 'sky' and 'sky' or 'fleet'
     if src ~= windSource then
         windSource = src
@@ -985,9 +989,8 @@ end
 -- ---------------------------------------------------------------------------
 -- ACTIVATION
 -- ---------------------------------------------------------------------------
--- Fleet loads after Boats and Shipping, so these run first (the Activation
--- interface calls the most recently registered handler first). Returning
--- false stops the chain: Boats would otherwise take the longboat's helm.
+-- Returning false stops the chain for her. Boats also asks isFleetHull, so
+-- the load order does not matter.
 I.Activation.addHandlerForType(types.Activator, function(object, actor)
     local ship = shipOfObject(object)
     if not ship then return end
@@ -998,6 +1001,7 @@ end)
 I.Activation.addHandlerForType(types.NPC, function(object, actor)
     if not types.Player.objectIsInstance(actor) or not sneaking[actor.id] then return end
     if not isShipmaster(object) then return end
+    if (blacklist[actor.id] or {})[object.recordId:lower()] then return end
     openHarbour(actor, object)
     return false
 end)

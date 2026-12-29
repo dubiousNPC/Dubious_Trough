@@ -3,8 +3,8 @@
 Animated silt strider travel. Talk to a caravaner, pick a destination from the
 usual list, and ride the journey instead of skipping it.
 
-A WhyWalk module: load it **after `00 Core`**. Its settings sit on Core's
-WhyWalk page, and Core's `ridingAnim.lua` already resolves a sitting pose for
+A WhyWalk module: load it **after `00 Core`**; it needs no other module. Its
+settings are on their own page, **WhyWalk - Caravans**, and Core's `ridingAnim.lua` already resolves a sitting pose for
 the `SILT_STRIDER` mount type — which is exactly what `SILTSTRIDER_NOTES.md`
 predicted when it said *"the rider animation layer needs no change"*.
 
@@ -276,7 +276,12 @@ player to guide, as the engine does.
 
 ## Settings
 
-Under **Caravans** on the WhyWalk page.
+On the **WhyWalk - Caravans** page.
+
+- **Journey messages** — on. Off mutes setting off and arriving; refusals and
+  problems still show.
+- **Caravaners left to vanilla travel** — the blacklist: NPC record IDs whose
+  travel window is left alone.
 
 - **Animated caravan travel** — on by default. Off restores the ordinary menu.
 - **Strider speed** — world units/second, default 1400. The imported routes

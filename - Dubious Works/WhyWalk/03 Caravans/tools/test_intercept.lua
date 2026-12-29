@@ -129,6 +129,7 @@ local uiMode = nil
 local modeStack = {}
 
 local Isettings = {
+    registerPage = function() note('registerPage') end,
     registerGroup = function() note('registerGroup') end,
 }
 
@@ -258,7 +259,12 @@ local SETTINGS = { ANIMATED_TRAVEL = true, SPEED = 1400, ADVANCE_CLOCK = true,
                    PASSENGER_POSE = false }
 package.loaded['openmw.storage'] = {
     playerSection = function()
-        return { get = function(_, k) return SETTINGS[k] end }
+        return { get = function(_, k) return SETTINGS[k] end,
+            getCopy = function(_, k)
+            local v = SETTINGS[k]
+            if type(v) ~= 'table' then return v end
+            local c = {}; for kk, vv in pairs(v) do c[kk] = vv end; return c
+        end }
     end,
 }
 local activationHandlers = {}
@@ -399,6 +405,23 @@ ev.UiModeChanged({ oldMode = 'Dialogue', newMode = 'Travel' })
 check('travel mode is intercepted', sequence():find('popup:show') ~= nil, sequence())
 check('the engine travel window is closed',
       sequence():find('removeMode:Travel') ~= nil, sequence())
+
+-- The blacklist: a listed caravaner keeps the vanilla window.
+for _, entry in ipairs({ 'caravaner_test', 'CARAVANER_TEST' }) do
+    SETTINGS.BLACKLIST_IDS = { [entry:lower()] = true }
+    log = {}
+    modeStack, uiMode = { 'Dialogue', 'Travel' }, 'Travel'
+    ev.UiModeChanged({ oldMode = 'Dialogue', newMode = 'Travel' })
+    check('a blacklisted caravaner keeps the vanilla travel window (' .. entry .. ')',
+          not sequence():find('removeMode') and not sequence():find('popup:show'), sequence())
+end
+SETTINGS.BLACKLIST_IDS = { other_npc = true }
+log = {}
+modeStack, uiMode = { 'Dialogue', 'Travel' }, 'Travel'
+ev.UiModeChanged({ oldMode = 'Dialogue', newMode = 'Travel' })
+check('another NPC on the blacklist does not stop this one',
+      sequence():find('popup:show') ~= nil, sequence())
+SETTINGS.BLACKLIST_IDS = nil
 -- THE ORDER ASSERTION. Showing first would leave the popup under Travel mode
 -- and then remove it, which is UIToolkit's documented dead-window trap.
 check('the window is closed BEFORE the popup is shown',

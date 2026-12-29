@@ -504,9 +504,8 @@ end)
 -- WhyWalk Boats claims any ACTIVATOR whose mesh it knows, and the longboat
 -- this module sails is `x/Ex_longboat.nif`, which it knows. Activating the
 -- hull under way would hand the helm to Boats while this script went on
--- teleporting the same object along the route. Shipping loads after Boats,
--- so its handler runs first (the Activation interface calls the most recently
--- registered handler first) and returning false stops the chain there.
+-- teleporting the same object along the route. Boats asks isVessel below;
+-- this handler covers anything else, if it runs first.
 local function isOurVessel(object)
     for _, id in pairs(vesselRecords) do
         if object.recordId:lower() == tostring(id):lower() then return true end
@@ -698,6 +697,12 @@ local function onLoad(data)
 end
 
 return {
+    interfaceName = 'WhyWalkShipping',
+    interface = {
+        version = 1,
+        ---Is this object a hull Shipping sails (another module must leave it)?
+        isVessel = function(object) return object ~= nil and isOurVessel(object) end,
+    },
     eventHandlers = {
         [EV.REQUEST_TRAVEL] = onRequestTravel,
         [EV.REQUEST_ABORT]  = onRequestAbort,

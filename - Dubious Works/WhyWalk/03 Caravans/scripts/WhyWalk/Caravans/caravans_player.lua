@@ -69,15 +69,15 @@ local l10n = core.l10n(L10N)
 -- ---------------------------------------------------------------------------
 -- SETTINGS
 -- ---------------------------------------------------------------------------
--- A group on Core WhyWalk's page, which Core's whywalk_player.lua registers.
--- This module loads after Core, so the page exists -- the same ordering Boats
--- relies on, and the reason Core's page registration moved to the first-
--- loading file on 2026-10-22.
-
 local GROUP = 'SettingsWhyWalkCaravans'
+local PAGE = 'WhyWalkCaravans'
 
+I.Settings.registerPage {
+    key = PAGE, l10n = L10N,
+    name = 'settings_page_name', description = 'settings_page_description',
+}
 I.Settings.registerGroup {
-    key = GROUP, page = 'WhyWalk', l10n = L10N,
+    key = GROUP, page = PAGE, l10n = L10N,
     name = 'caravans_group_name', description = 'caravans_group_description',
     permanentStorage = true,
     order = 1,
@@ -109,6 +109,16 @@ I.Settings.registerGroup {
             description = 'caravans_pose_description',
             renderer = 'checkbox', default = false,
         },
+        {
+            key = 'SHOW_MESSAGES', name = 'caravans_messages_name',
+            description = 'caravans_messages_description',
+            renderer = 'checkbox', default = true,
+        },
+        {
+            key = 'BLACKLIST_IDS', name = 'caravans_blacklist_name',
+            description = 'caravans_blacklist_description',
+            renderer = 'whywalk_textSet_V1', default = {}, argument = { lower = true },
+        },
     },
 }
 
@@ -117,6 +127,13 @@ local settings = storage.playerSection(GROUP)
 local function animatedTravel() return settings:get('ANIMATED_TRAVEL') ~= false end
 local function advanceClock()   return settings:get('ADVANCE_CLOCK') ~= false end
 local function passengerPose()  return settings:get('PASSENGER_POSE') == true end
+-- Departing and arriving: news, not refusals, so it can be muted.
+local function notice(text)
+    if settings:get('SHOW_MESSAGES') ~= false then ui.showMessage(text) end
+end
+local function blacklisted(npc)
+    return (settings:getCopy('BLACKLIST_IDS') or {})[npc.recordId:lower()] == true
+end
 local function travelSpeed()
     local v = tonumber(settings:get('SPEED'))
     return (v and v > 0) and v or 1400
@@ -392,6 +409,7 @@ local function prepareMenu()
         standDown('no travel guide nearby')
         return nil
     end
+    if blacklisted(guide) then return nil end
 
     -- The quote is requested at activation and answered a couple of frames
     -- later. A quote for a different guide is stale, and none at all means the
@@ -580,7 +598,7 @@ local function onStarted(data)
     -- caravaner's dialogue while the strider walks off, and they would have
     -- to close it by hand to see where they were going.
     I.UI.setMode()
-    ui.showMessage(string.format(l10n('msg_departing'),
+    notice(string.format(l10n('msg_departing'),
         tostring(data and data.displayName or '')))
     -- Seat the player, if they want to be seated. ridingAnim defers the first
     -- play by MOUNT_SETTLE so the pose lands after the boarding teleport
@@ -613,7 +631,7 @@ local function onArrived(data)
     travelling = false
     flowYield(false)
     self.object:sendEvent(POSE.STOP, {})
-    ui.showMessage(string.format(l10n('msg_arrived'),
+    notice(string.format(l10n('msg_arrived'),
         tostring(data and data.displayName or '')))
 end
 

@@ -65,3 +65,12 @@ msg_cannot_afford: "You cannot afford that fare."
 msg_no_route_fallback: "No caravan route runs that way."
 msg_no_vehicle: "There is no strider here to carry you."
 msg_journey_interrupted: "Your journey ends here."
+
+settings_page_name: "WhyWalk - Caravans"
+settings_page_description: "Ride the silt striders to your destination. Needs WhyWalk - Core and UI Toolkit."
+caravans_messages_name: "Journey messages"
+caravans_messages_description: "Messages when the strider sets off and arrives. Refusals and problems always show."
+caravans_blacklist_name: "Caravaners left to vanilla travel"
+caravans_blacklist_description: |-
+  NPC record IDs, one per line. Their travel window is left alone and
+  the journey is the vanilla instant one.

@@ -73,9 +73,23 @@ local function recordOf(object)
     return nil, nil
 end
 
+-- The player's "never pilot" list: record ids and mesh paths, lower-cased.
+local blacklist = {}
+
+-- Fleet's and Shipping's own vessels are theirs whatever the load order.
+local function siblingVessel(object)
+    if I.WhyWalkFleet and I.WhyWalkFleet.isFleetHull(object) then return true end
+    if I.WhyWalkShipping and I.WhyWalkShipping.isVessel(object) then return true end
+    return false
+end
+
 local function classify(object)
     local record, kind = recordOf(object)
     if not record then return nil, 'notboat' end
+    if siblingVessel(object) then return nil, 'notboat' end
+    if blacklist[object.recordId:lower()] or blacklist[db.normalizeModel(record.model) or ''] then
+        return nil, 'blacklisted'
+    end
 
     local listed = db.recordEntry(object.recordId)
     if listed and not listed.claim then
@@ -263,7 +277,7 @@ local function board(player, target, motionOn)
 
     local entry, recordOrWhy, kind, modelKey, ours, scripted = classify(target)
     if not entry then
-        if recordOrWhy == 'foreign' then refuse(player, 'foreign') end
+        if recordOrWhy == 'foreign' or recordOrWhy == 'blacklisted' then refuse(player, recordOrWhy) end
         return
     end
 
@@ -360,6 +374,7 @@ local function onPilotState(data)
     if not data then return end
     if data.mounted ~= nil then riderMounted = data.mounted == true end
     if data.motion ~= nil then motionPreferred = data.motion == true end
+    if data.blacklist then blacklist = data.blacklist end
 end
 
 I.Activation.addHandlerForType(types.Activator, function(object, actor)

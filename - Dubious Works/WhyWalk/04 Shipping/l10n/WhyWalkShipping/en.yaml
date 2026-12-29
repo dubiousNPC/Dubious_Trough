@@ -58,3 +58,12 @@ msg_no_vehicle: "There is no vessel here to carry you."
 msg_interrupted: "Your voyage ends here."
 msg_disembarked: "You go ashore."
 msg_rescued: "The crew haul you back aboard."
+
+settings_page_name: "WhyWalk - Shipping"
+settings_page_description: "Sail the shipmasters' routes aboard instead of skipping them. Needs WhyWalk - Core and UI Toolkit."
+shipping_messages_name: "Voyage messages"
+shipping_messages_description: "Messages when you cast off, arrive, go ashore or are hauled back aboard. Refusals and problems always show."
+shipping_blacklist_name: "Shipmasters left to vanilla travel"
+shipping_blacklist_description: |-
+  NPC record IDs, one per line. Their travel window is left alone and
+  the journey is the vanilla instant one.

@@ -3,8 +3,8 @@
 An all-in-one animated creature riding engine for OpenMW 0.51+.
 
 > **2026-11-24: WhyWalk is now Core plus modules.** Riding creatures is the
-> `01 Mounts` module; the services every module shares (the settings page,
-> the rider pin, the pose server, the hull physics) are `00 Core`, which
+> `01 Mounts` module; the services every module shares (the settings
+> renderers, the rider pin, the pose server, the hull physics) are `00 Core`, which
 > Mounts needs loaded first. See `00 Core/CORE_README.md` for the load order.
 > Mounts' settings and controls are unchanged; its settings group keeps its
 > storage key, so existing settings carry over.
@@ -460,7 +460,7 @@ included. The "Free ride" SETTING is about aggressive creatures (above).
 
 Your chosen perspective is honoured — WhyWalk never switches the camera. Instead
 each view gets its own offset, configured under
-**Settings -> Scripts -> WhyWalk**:
+**Settings -> Scripts -> WhyWalk - Creatures** (also *Riding line in tooltips* and *Hint messages*, both on):
 
 | Setting | Default | Effect |
 |---|---|---|

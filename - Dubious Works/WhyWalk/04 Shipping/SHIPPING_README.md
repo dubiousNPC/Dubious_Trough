@@ -164,7 +164,12 @@ Result: `river strider body: tr/cr/a_riverstrider_rot.nif`; the strider berthed 
 
 ## Settings
 
-Under **Shipping** on the WhyWalk page:
+On the **WhyWalk - Shipping** page:
+
+- **Voyage messages**: on. Off mutes casting off, arriving, going ashore and
+  being hauled aboard; refusals and problems still show.
+- **Shipmasters left to vanilla travel** (the blacklist): NPC record IDs whose
+  travel window is left alone.
 
 - **Animated voyages**: on. Off gives the ordinary travel window.
 - **Sailing speed**: 1600 u/s in open water. The median route is about 100,000 units, so about a minute; the longest (Ebonheart ↔ Sadrith Mora, 449,000) is about five.

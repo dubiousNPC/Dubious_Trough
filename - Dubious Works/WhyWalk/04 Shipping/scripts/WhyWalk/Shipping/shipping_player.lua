@@ -54,12 +54,17 @@ local L10N = 'WhyWalkShipping'
 local l10n = core.l10n(L10N)
 
 -- ---------------------------------------------------------------------------
--- SETTINGS: a group on Core's WhyWalk page
+-- SETTINGS
 -- ---------------------------------------------------------------------------
 local GROUP = 'SettingsWhyWalkShipping'
+local PAGE = 'WhyWalkShipping'
 
+I.Settings.registerPage {
+    key = PAGE, l10n = L10N,
+    name = 'settings_page_name', description = 'settings_page_description',
+}
 I.Settings.registerGroup {
-    key = GROUP, page = 'WhyWalk', l10n = L10N,
+    key = GROUP, page = PAGE, l10n = L10N,
     name = 'shipping_group_name', description = 'shipping_group_description',
     permanentStorage = true,
     order = 2,
@@ -80,6 +85,12 @@ I.Settings.registerGroup {
         { key = 'PASSENGER_POSE', name = 'shipping_pose_name',
           description = 'shipping_pose_description',
           renderer = 'checkbox', default = false },
+        { key = 'SHOW_MESSAGES', name = 'shipping_messages_name',
+          description = 'shipping_messages_description',
+          renderer = 'checkbox', default = true },
+        { key = 'BLACKLIST_IDS', name = 'shipping_blacklist_name',
+          description = 'shipping_blacklist_description',
+          renderer = 'whywalk_textSet_V1', default = {}, argument = { lower = true } },
     },
 }
 
@@ -88,6 +99,13 @@ local function animatedTravel() return settings:get('ANIMATED_TRAVEL') ~= false 
 local function advanceClock()   return settings:get('ADVANCE_CLOCK') ~= false end
 local function passengerPose()  return settings:get('PASSENGER_POSE') == true end
 local function deckWalk()       return settings:get('DECK_WALK') ~= false end
+-- Departing, arriving, going ashore: news, not refusals, so it can be muted.
+local function notice(text)
+    if settings:get('SHOW_MESSAGES') ~= false then ui.showMessage(text) end
+end
+local function blacklisted(npc)
+    return (settings:getCopy('BLACKLIST_IDS') or {})[npc.recordId:lower()] == true
+end
 local function travelSpeed()
     local v = tonumber(settings:get('SPEED'))
     return (v and v > 0) and v or 1600
@@ -224,6 +242,7 @@ local function prepareMenu()
     if not T then standDown('UI Toolkit is not installed'); return nil end
     local guide = latchedGuide
     if not guide or not guide:isValid() then return nil end   -- not a shipmaster
+    if blacklisted(guide) then return nil end
     if not quote or quote.guide ~= guide then
         standDown('no route quote for this shipmaster yet'); return nil
     end
@@ -316,7 +335,7 @@ local function onStarted(data)
     flowYield(true)
     dismissMenu()
     I.UI.setMode()
-    ui.showMessage(string.format(l10n('msg_departing'),
+    notice(string.format(l10n('msg_departing'),
         tostring(data and data.vessel or ''), tostring(data and data.displayName or '')))
     vessel = data and data.object
     walking = data and data.deckWalk == true
@@ -340,7 +359,7 @@ end
 
 local function onArrived(data)
     finish()
-    ui.showMessage(string.format(l10n('msg_arrived'), tostring(data and data.displayName or '')))
+    notice(string.format(l10n('msg_arrived'), tostring(data and data.displayName or '')))
 end
 
 local REASONS = {
@@ -352,7 +371,7 @@ local REASONS = {
 local function onAborted(data)
     finish()
     local key = data and REASONS[data.reason]
-    if key then ui.showMessage(l10n(key)) end
+    if key == 'msg_disembarked' then notice(l10n(key)) elseif key then ui.showMessage(l10n(key)) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -388,7 +407,7 @@ local function onDeckPinned()
 end
 
 local function onRescued()
-    ui.showMessage(l10n('msg_rescued'))
+    notice(l10n('msg_rescued'))
     lastFooting = nil
 end
 

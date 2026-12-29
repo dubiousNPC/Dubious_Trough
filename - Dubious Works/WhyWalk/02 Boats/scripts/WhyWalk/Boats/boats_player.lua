@@ -59,14 +59,16 @@ local TWO_PI = 2 * math.pi
 -- ---------------------------------------------------------------------------
 -- SETTINGS
 -- ---------------------------------------------------------------------------
--- A group on Core WhyWalk's page, which Core's whywalk_player.lua registers;
--- this module loads after Core, so the page exists.
-
 local L10N = 'WhyWalkBoats'
 local GROUP = 'SettingsWhyWalkBoats'
+local PAGE = 'WhyWalkBoats'
 
+I.Settings.registerPage {
+    key = PAGE, l10n = L10N,
+    name = 'settings_page_name', description = 'settings_page_description',
+}
 I.Settings.registerGroup {
-    key = GROUP, page = 'WhyWalk', l10n = L10N,
+    key = GROUP, page = PAGE, l10n = L10N,
     name = 'boats_group_name', description = 'boats_group_description',
     permanentStorage = true, order = 1,
     settings = {
@@ -83,6 +85,9 @@ I.Settings.registerGroup {
           name = 'help_name', description = 'help_description' },
         { key = 'MUTE_WATER_STEPS', renderer = 'checkbox', default = true,
           name = 'mute_name', description = 'mute_description' },
+        { key = 'BLACKLIST_IDS', renderer = 'whywalk_textSet_V1', default = {},
+          argument = { lower = true },
+          name = 'blacklist_name', description = 'blacklist_description' },
     },
 }
 
@@ -168,9 +173,20 @@ local function removeWaterWalking()
     waterWalkAdded = false
 end
 
+-- Ids and mesh paths both pass through normalizeModel, as the global matches.
+local function blacklistSet()
+    local out = {}
+    for k, on in pairs(settings:getCopy('BLACKLIST_IDS') or {}) do
+        local key = on and db.normalizeModel(k)
+        if key then out[key] = true end
+    end
+    return out
+end
+
 local function sendPilotState()
     core.sendGlobalEvent(EV.PILOT_STATE, {
         mounted = coreMounted, motion = settings:get('BOAT_MOTION') ~= false,
+        blacklist = blacklistSet(),
     })
 end
 
@@ -203,7 +219,7 @@ local function seedHeld()
 end
 
 local function hudHidden()
-    return I.UI and I.UI.isHudVisible and not I.UI.isHudVisible()
+    return not I.UI.isHudVisible()
 end
 
 -- ---------------------------------------------------------------------------
@@ -404,6 +420,7 @@ end
 local REFUSAL_MESSAGES = {
     beached = 'msg_beached', nowater = 'msg_nowater', far = 'msg_far',
     mounted = 'msg_mounted', foreign = 'msg_foreign', seated = 'msg_seated',
+    blacklisted = 'msg_blacklisted',
 }
 
 local function onRefused(data)

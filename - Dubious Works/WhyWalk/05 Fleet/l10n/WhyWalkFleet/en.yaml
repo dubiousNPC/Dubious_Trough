@@ -90,5 +90,20 @@ settings_hud_size_name: "Sailing HUD text size"
 settings_hud_size_description: "The size of the HUD's text (16 is the game's normal text)."
 settings_hud_bg_name: "Sailing HUD background"
 settings_hud_bg_description: "Draw the HUD in a box. Off: text only."
-settings_hud_compact_name: "Compact sailing HUD"
-settings_hud_compact_description: "Only the ship's name, sails, rudder and speed: no wind or hull lines."
+settings_hud_line_name_name: "HUD: ship and mode"
+settings_hud_line_name_description: "The ship's name, and whether she is at anchor or going astern."
+settings_hud_line_helm_name: "HUD: sails, rudder and speed"
+settings_hud_line_helm_description: "How much sail is set, the rudder and the speed."
+settings_hud_line_wind_name: "HUD: wind"
+settings_hud_line_wind_description: "Where the wind comes from against the bow, its strength and the point of sail."
+settings_hud_line_hull_name: "HUD: hull and crew"
+settings_hud_line_hull_description: "The hull's condition and how many crew are aboard."
+settings_hints_name: "Hint messages"
+settings_hints_description: "Messages when you take a station, weigh or drop anchor, or are hauled back aboard. Refusals, sales and damage always show."
+settings_blacklist_name: "Shipmasters with no harbour"
+settings_blacklist_description: |-
+  NPC record IDs, one per line. Sneak + Activate on them is an ordinary
+  conversation: no buying, repairing or selling ships there.
+
+settings_page_name: "WhyWalk - Fleet"
+settings_page_description: "Own ships and sail them yourself. Needs WhyWalk - Core."

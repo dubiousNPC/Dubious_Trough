@@ -4,9 +4,13 @@ A WhyWalk module for piloting small craft yourself: rowboats, gondolas,
 longboats. Walk up to a boat on the water, press Activate, and you're at the
 helm.
 
-**Requires WhyWalk `00 Core`, loaded first.** The module's settings go on
-Core's WhyWalk page, and it uses Core's bundled SharedRay and AnimRefresh when
-they're there. It needs no ESP.
+**Requires WhyWalk `00 Core`, loaded first, and nothing else.** Its settings
+are on their own page, **WhyWalk - Boats**, and it uses Core's bundled SharedRay
+and AnimRefresh. It needs no ESP. Fleet's and Shipping's own hulls are left to
+them whatever the load order.
+
+**Never pilot these** (the blacklist): record IDs or mesh paths of boats left to
+the scenery.
 
 ---
 

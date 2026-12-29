@@ -281,6 +281,32 @@ for _, e in ipairs(log.playerEvents) do if e.name == 'WWBoats_Refused' then refu
 check('beached boat refused', refused == 'beached' and beached.enabled)
 LAND = -500
 
+-- the player's blacklist: by record id, and by mesh path
+local function boardReason(obj)
+    log.playerEvents = {}
+    G.eventHandlers.WWBoats_RequestBoard({ player = player, target = obj })
+    for _, e in ipairs(log.playerEvents) do
+        if e.name == 'WWBoats_Refused' then return 'refused:' .. tostring(e.data.reason) end
+        if e.name == 'WWBoats_Boarded' then return 'boarded' end
+    end
+    return 'nothing'
+end
+local listed = newObject({ recordId = 'ex_de_rowboat', kind = 'static', position = vec3(390, 150, 32) })
+for _, set in ipairs({ { ex_de_rowboat = true }, { ['x/ex_de_rowboat.nif'] = true } }) do
+    G.eventHandlers.WWBoats_PilotState({ blacklist = set })
+    local k = next(set)
+    check('a blacklisted boat is refused (' .. k .. ')', boardReason(listed) == 'refused:blacklisted' and listed.enabled)
+end
+G.eventHandlers.WWBoats_PilotState({ blacklist = {} })
+
+-- Fleet's and Shipping's hulls are left to them, whichever loads first
+I.WhyWalkFleet = { isFleetHull = function(o) return o == listed end }
+check('a Fleet hull is not Boats\' to take', activationHandler(listed, player) == nil and boardReason(listed) == 'nothing')
+I.WhyWalkFleet = nil
+I.WhyWalkShipping = { isVessel = function(o) return o == listed end }
+check('a Shipping vessel is not Boats\' to take', activationHandler(listed, player) == nil)
+I.WhyWalkShipping = nil
+
 -- YOG gondola: scripted but whitelisted; origin offset in its mesh
 local yog = newObject({ recordId = 'gv_playergond', kind = 'activator', position = vec3(0, 0, 0), rotation = transform(0) })
 player.position = vec3(0, 50, 0)
@@ -358,10 +384,16 @@ local P = loadScript('scripts/WhyWalk/Boats/boats_player.lua', {
                           castRenderingRay = function() return { hit = false } end },
     ['openmw.camera'] = {},
     ['openmw.storage'] = { playerSection = function() return {
-        get = function(_, k) return settingsStore[k] end, subscribe = function() end } end },
+        get = function(_, k) return settingsStore[k] end,
+        getCopy = function(_, k)
+            local v = settingsStore[k]
+            if type(v) ~= 'table' then return v end
+            local c = {}; for kk, vv in pairs(v) do c[kk] = vv end; return c
+        end,
+        subscribe = function() end } end },
     ['openmw.ui'] = { showMessage = function(m) log.message = m end },
     ['openmw.interfaces'] = {
-        Settings = { registerGroup = function(g) log.group = g end },
+        Settings = { registerPage = function(p) log.page = p end, registerGroup = function(g) log.group = g end },
         Controls = { overrideMovementControls = function(v)
             overrides[#overrides + 1] = v
             flowLog[#flowLog + 1] = 'override ' .. tostring(v)
@@ -381,7 +413,14 @@ local function lastGlobal(name)
     for i = #log.globalEvents, 1, -1 do if log.globalEvents[i].name == name then return log.globalEvents[i].data end end
 end
 
-check('settings group sits on Core\'s page', log.group.page == 'WhyWalk')
+check('Boats registers its own page', log.page and log.page.key == 'WhyWalkBoats')
+check('its settings group sits on that page', log.group.page == 'WhyWalkBoats')
+settingsStore.BLACKLIST_IDS = { ['Meshes\\X\\Ex_DE_Rowboat.NIF'] = true, ex_longboat = true }
+P.engineHandlers.onInit()
+local bl = lastGlobal('WWBoats_PilotState').blacklist
+check('the blacklist reaches the global normalised like a mesh key',
+      bl and bl['x/ex_de_rowboat.nif'] and bl.ex_longboat)
+settingsStore.BLACKLIST_IDS = nil
 
 log.effect = 0
 P.eventHandlers.WWBoats_Boarded({ boat = log.copy, vesselId = 'rowboat', heading = 0,

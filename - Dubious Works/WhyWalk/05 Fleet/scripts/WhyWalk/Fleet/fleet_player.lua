@@ -71,15 +71,21 @@ local FOOTING_REACH = 300
 -- ---------------------------------------------------------------------------
 -- SETTINGS
 -- ---------------------------------------------------------------------------
--- A group on Core's WhyWalk page (Core registers it; this module loads after).
 local GROUP = 'SettingsWhyWalkFleet'
+local PAGE = 'WhyWalkFleet'
+I.Settings.registerPage {
+    key = PAGE, l10n = L10N,
+    name = 'settings_page_name', description = 'settings_page_description',
+}
 I.Settings.registerGroup {
-    key = GROUP, page = 'WhyWalk', l10n = L10N,
+    key = GROUP, page = PAGE, l10n = L10N,
     name = 'settings_group_name', description = 'settings_group_description',
     permanentStorage = true, order = 5,
     settings = {
         { key = 'zoneTooltips', renderer = 'checkbox', default = true,
           name = 'settings_tooltips_name', description = 'settings_tooltips_description' },
+        { key = 'showHints', renderer = 'checkbox', default = true,
+          name = 'settings_hints_name', description = 'settings_hints_description' },
         { key = 'anchorAnywhere', renderer = 'checkbox', default = false,
           name = 'settings_anchor_name', description = 'settings_anchor_description' },
         -- the wind in the sky (2026-12-27)
@@ -99,11 +105,26 @@ I.Settings.registerGroup {
           name = 'settings_hud_size_name', description = 'settings_hud_size_description' },
         { key = 'hudBackground', renderer = 'checkbox', default = true,
           name = 'settings_hud_bg_name', description = 'settings_hud_bg_description' },
-        { key = 'hudCompact', renderer = 'checkbox', default = false,
-          name = 'settings_hud_compact_name', description = 'settings_hud_compact_description' },
+        { key = 'hudLineName', renderer = 'checkbox', default = true,
+          name = 'settings_hud_line_name_name', description = 'settings_hud_line_name_description' },
+        { key = 'hudLineHelm', renderer = 'checkbox', default = true,
+          name = 'settings_hud_line_helm_name', description = 'settings_hud_line_helm_description' },
+        { key = 'hudLineWind', renderer = 'checkbox', default = true,
+          name = 'settings_hud_line_wind_name', description = 'settings_hud_line_wind_description' },
+        { key = 'hudLineHull', renderer = 'checkbox', default = true,
+          name = 'settings_hud_line_hull_name', description = 'settings_hud_line_hull_description' },
+        { key = 'blacklist', renderer = 'whywalk_textSet_V1', default = {}, argument = { lower = true },
+          name = 'settings_blacklist_name', description = 'settings_blacklist_description' },
     },
 }
 local settings = storage.playerSection(GROUP)
+
+-- "Compact sailing HUD" became the per-line switches (2026-12-29).
+if settings:get('hudCompact') == true then
+    settings:set('hudLineWind', false)
+    settings:set('hudLineHull', false)
+end
+if settings:get('hudCompact') ~= nil then settings:set('hudCompact', nil) end
 
 local function setting(key, default)
     local v = settings:get(key)
@@ -113,7 +134,7 @@ end
 
 local function sendSettings()
     core.sendGlobalEvent(EV.SETTINGS, { player = self.object, anchorAnywhere = setting('anchorAnywhere', false),
-        windSource = setting('windSource', 'fleet') })
+        windSource = setting('windSource', 'fleet'), blacklist = settings:getCopy('blacklist') or {} })
 end
 
 -- ---------------------------------------------------------------------------
@@ -140,9 +161,18 @@ local haulClip = nil
 -- ---------------------------------------------------------------------------
 -- MESSAGES
 -- ---------------------------------------------------------------------------
+-- Instructions and routine news; "Hint messages" mutes these, never a refusal
+-- or damage.
+local HINTS = { msg_helm = true, msg_mast = true, msg_anchor_down = true, msg_anchor_up = true,
+                msg_rescued = true, msg_anchor_where = true }
+local function say(key, args)
+    if HINTS[key] and not setting('showHints', true) then return end
+    ui.showMessage(l10n(key, args or {}))
+end
+
 local function onMessage(data)
     if not data or not data.key then return end
-    ui.showMessage(l10n(data.key, data.args or {}))
+    say(data.key, data.args)
 end
 
 -- ---------------------------------------------------------------------------
@@ -428,7 +458,7 @@ end
 
 local function updateCard()
     local zone = here and here.zone
-    local hudOn = not (I.UI and I.UI.isHudVisible and not I.UI.isHudVisible())
+    local hudOn = I.UI.isHudVisible()
     if not zone or not setting('zoneTooltips', true) or I.UI.getMode() or not hudOn then
         return hideCard()
     end
@@ -444,16 +474,19 @@ local hudDrag = nil      -- { from = mouse position at press, x, y = HUD positio
 
 local function hudText(s)
     local lines = {}
-    local mode = s.anchored and l10n('hud_anchored') or (s.reverse and l10n('hud_astern') or '')
-    lines[1] = string.format('%s   %s', s.name or '', mode)
-    lines[2] = l10n('hud_line', {
-        sails = math.floor(s.sails + 0.5),
-        rudder = logic.rudderText(s.rudder),
-        speed = string.format('%.1f', s.speedf),
-        ups = math.floor(logic.unitsPerSecond(s.speedf) + 0.5),
-    })
-    if setting('hudCompact', false) then return table.concat(lines, '\n') end
-    if s.windFrom and s.offWind then
+    if setting('hudLineName', true) then
+        local mode = s.anchored and l10n('hud_anchored') or (s.reverse and l10n('hud_astern') or '')
+        lines[#lines + 1] = string.format('%s   %s', s.name or '', mode)
+    end
+    if setting('hudLineHelm', true) then
+        lines[#lines + 1] = l10n('hud_line', {
+            sails = math.floor(s.sails + 0.5),
+            rudder = logic.rudderText(s.rudder),
+            speed = string.format('%.1f', s.speedf),
+            ups = math.floor(logic.unitsPerSecond(s.speedf) + 0.5),
+        })
+    end
+    if setting('hudLineWind', true) and s.windFrom and s.offWind then
         -- the wind against the bow: where it comes from, and the point of sail
         lines[#lines + 1] = l10n('hud_wind', {
             bearing = l10n('bearing_' .. windm.bearing(s.heading, s.windFrom)),
@@ -463,8 +496,10 @@ local function hudText(s)
             mult = string.format('%.2f', s.windMult or 1),
         })
     end
-    lines[#lines + 1] = l10n('hud_hull', { hp = s.hp, durability = s.durability,
-                                  crew = s.crew, crewWanted = s.crewWanted })
+    if setting('hudLineHull', true) then
+        lines[#lines + 1] = l10n('hud_hull', { hp = s.hp, durability = s.durability,
+                                      crew = s.crew, crewWanted = s.crewWanted })
+    end
     return table.concat(lines, '\n')
 end
 
@@ -518,7 +553,9 @@ end
 showHud = function(s)
     lastHudStatus = s
     if not setting('hudShow', true) then return hideHud() end
-    if I.UI and I.UI.isHudVisible and not I.UI.isHudVisible() then return hideHud() end
+    if not I.UI.isHudVisible() then return hideHud() end
+    local text = hudText(s)
+    if text == '' then return hideHud() end
     local x, y = hudPos()
     local locked = setting('hudLocked', true)
     local size = math.floor(tonumber(setting('hudTextSize', 16)) or 16)
@@ -532,7 +569,7 @@ showHud = function(s)
         events = hudEvents(),
         content = ui.content {
             { type = ui.TYPE.Text, template = I.MWUI.templates.textNormal,
-              props = { text = hudText(s), multiline = true, textSize = size,
+              props = { text = text, multiline = true, textSize = size,
                         textAlignH = ui.ALIGNMENT.Center } },
         },
     }
@@ -723,7 +760,7 @@ local function onHelmTaken(data)
     self.object:sendEvent(POSE.START, { stance = 'stand' })
     look()
     onKeys()
-    ui.showMessage(l10n(stationKind == 'mast' and 'msg_mast' or 'msg_helm'))
+    say(stationKind == 'mast' and 'msg_mast' or 'msg_helm')
 end
 
 local function onHelmLeft()
@@ -758,7 +795,7 @@ local function onStatus(data)
 end
 
 local function onRescued()
-    ui.showMessage(l10n('msg_rescued'))
+    say('msg_rescued')
     lastFooting = nil
 end
 
@@ -843,7 +880,7 @@ local function onKeyPress(key)
 end
 
 settings:subscribe(async:callback(function(_, key)
-    if key == nil or key == 'anchorAnywhere' or key == 'windSource' then sendSettings() end
+    if key == nil or key == 'anchorAnywhere' or key == 'windSource' or key == 'blacklist' then sendSettings() end
     if (key == nil or tostring(key):find('^hud')) and sailing and lastHudStatus then
         -- the layer changes with the lock: build it afresh
         hideHud(); showHud(lastHudStatus)

@@ -26,7 +26,7 @@ riding_interiors_description: |-
   interior dismounts you at the door.
 
 # --- Messages ------------------------------------------------------------
-msg_interior_refused: "You cannot ride indoors. Enable it in WhyWalk's settings if you want to."
+msg_interior_refused: "You cannot ride indoors. Enable it in the WhyWalk - Creatures settings if you want to."
 
 # A creature with the biped flag or the weapon/shield flag. Deliberately does
 # not name the flags: from the player's side the useful fact is that this
@@ -52,7 +52,7 @@ riding_blacklist_description: |-
   follower you would rather not sit on, or for anything another mod adds that
   does not make sense as a mount.
 
-msg_blacklisted: "You have set this creature as one you never ride. Change that in WhyWalk's settings."
+msg_blacklisted: "You have set this creature as one you never ride. Change that in the WhyWalk - Creatures settings."
 msg_seated_refused: "Get up first."
 
 riding_whitelist_name: "Always ride these creatures"
@@ -112,10 +112,10 @@ riding_flykeys_description: |-
 p37z: "Sneak climbs, Run dives (p37z)"
 inverted: "Run climbs, Sneak dives"
 
-msg_category_off: "You have switched off riding {size} creatures. Change that in WhyWalk's settings."
-msg_aggressive_refused: "It will not carry you. Turn on Free ride in WhyWalk's settings to ride aggressive creatures."
-msg_aggressive_refused_tame: "It will not carry you. Tame it first, or turn on Free ride in WhyWalk's settings."
-msg_untamed_refused: "Only a tamed creature will carry you. Change that in WhyWalk's settings."
+msg_category_off: "You have switched off riding {size} creatures. Change that in the WhyWalk - Creatures settings."
+msg_aggressive_refused: "It will not carry you. Turn on Free ride in the WhyWalk - Creatures settings to ride aggressive creatures."
+msg_aggressive_refused_tame: "It will not carry you. Tame it first, or turn on Free ride in the WhyWalk - Creatures settings."
+msg_untamed_refused: "Only a tamed creature will carry you. Change that in the WhyWalk - Creatures settings."
 
 # --- Size categories -----------------------------------------------------
 sizes_group_name: "Size categories"
@@ -220,3 +220,11 @@ hint_no_not_a_mount: "Not a mount (Free ride is off)"
 hint_no_not_tamed: "Tame it first to ride it"
 hint_no_size_off: "Too big or too small to ride (its size is switched off)"
 hint_no_not_creature: ""
+
+# --- Own settings page (2026-12-29) ---------------------------------------
+settings_page_name: "WhyWalk - Creatures"
+settings_page_description: "Ride creatures: how you get on, what you may ride, and the controls in the saddle. Needs WhyWalk - Core."
+riding_tooltip_name: "Riding line in tooltips"
+riding_tooltip_description: "Add how to ride (or why you can't) to creature tooltips drawn by other mods, such as Lua Beast Tamer."
+riding_hints_name: "Hint messages"
+riding_hints_description: "Show a one-time reminder of the mount keys when you press Activate on a creature without them. Refusals (blacklisted, untamed, indoors) always show."

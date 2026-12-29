@@ -1,24 +1,7 @@
-# WhyWalk Core -- the services every WhyWalk module shares
-#
-#   * the WhyWalk settings page and the camera offset;
-#   * the rider pin (WhyWalkRiderPin): places a carried player each frame,
-#     through WhyWalk.esp's MWScript when it is loaded;
-#   * the pose server (ridingAnim.lua): riders, pilots, passengers, crew;
-#   * pure shared code other modules require: whywalk_anim (animation
-#     tables), hull/hull_physics and hull/hull_deck (vessels).
-#
-# Load first. The modules -- 01 Mounts, 02 Boats, 03 Caravans, 04 Shipping,
-# 05 Fleet -- each need Core and none needs another.
-#
-# MENU: settings renderers, which must load before any group that uses them.
-# Vendored from Bor's Drop-in Utils; see the file headers.
+# WhyWalk Core: shared by every module. Load first.
 MENU: scripts/WhyWalk/renderers/textSet.lua
 MENU: scripts/WhyWalk/renderers/multiCheckbox.lua
-
-# Shared third-party services, bundled in several mods of the suite; each
-# version-guards itself, so only the newest loaded copy runs.
 PLAYER: scripts/SharedRay/SharedRay_v2.lua
 PLAYER: scripts/AnimRefresh/AnimRefresh_v6.lua
-
 GLOBAL: scripts/WhyWalk/whywalk_pin.lua
 PLAYER: scripts/WhyWalk/ridingAnim.lua

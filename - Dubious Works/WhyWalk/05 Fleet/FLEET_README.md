@@ -86,12 +86,15 @@ and what it does depends on the station you are standing at:
 keys do, drawn by **SharedTooltip** (Ownly's, optional) as an item card with
 custom lines, or as a plain box without it.
 
-**Settings** (Options > Scripts > WhyWalk > Fleet):
+**Settings** (Options > Scripts > WhyWalk - Fleet):
 
 | setting | default | |
 |---|---|---|
 | Station cards | on | show the card at a station |
+| Hint messages | on | taking a station, anchor up/down, hauled aboard; refusals, sales and damage always show |
 | Anchor from anywhere | off | Activate anywhere aboard (but the tiller and the mast) works the anchor, on every ship |
+| Sailing HUD, and HUD: ship and mode / sails, rudder and speed / wind / hull and crew | on | the HUD, and each of its lines; with every line off it is hidden (these replace "Compact sailing HUD": a save with it on gets wind and hull off) |
+| Shipmasters with no harbour | empty | the blacklist: NPC record IDs where Sneak + Activate is an ordinary conversation |
 
 The HUD under way shows sails, rudder, speed, the wind, hull points and crew.
 Off the tiller under way you can walk her deck (this needs `WhyWalk.esp`, as

@@ -28,7 +28,10 @@ package.loaded['openmw.core'] = {
     magic = { EFFECT_TYPE = any },
     l10n = function() return function(k) return k end end,
 }
+local inputTriggers = {}
 package.loaded['openmw.input'] = {
+    triggers = inputTriggers,
+    registerTrigger = function(t) inputTriggers[t.key] = t end,
     registerTriggerHandler = function(name, cb) triggers[name] = cb end,
     registerActionHandler = function() end,
     isShiftPressed = function() return false end,
