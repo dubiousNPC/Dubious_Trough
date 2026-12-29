@@ -5429,7 +5429,16 @@ function Controller.new(dependencies)
                 return
             end
         end
-        detach(mountState.phase == "reattach_pending" and "reattach_teleported" or "teleported")
+        -- Only a teleport that moved a held body invalidates the rope (its
+        -- held point went with the body). Idle, detach finds nothing to
+        -- release and returns false, and the deployed rope is unchanged:
+        -- rebuilding it re-dropped and re-settled it from scratch (about 13 s
+        -- of solver time) on every FLOW snap, Hookshot pull or door anywhere
+        -- near it (2026-12-29).
+        if detach(mountState.phase == "reattach_pending" and "reattach_teleported" or "teleported") == false then
+            bump("idleTeleportsKeptRope")
+            return
+        end
         dependencies.resetRope()
     end
 
