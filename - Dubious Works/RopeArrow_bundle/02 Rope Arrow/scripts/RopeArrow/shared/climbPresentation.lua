@@ -96,9 +96,16 @@ ClimbPresentation.PROFILES = {
 -- hang, the mantle's, any clip in first person, whose clips have no root
 -- motion) keeps the legs below Movement as Hybrid does, so an orbit, a
 -- mantle's finish or a first-person climb moves on the engine's walk.
-function ClimbPresentation.clipProfile(profile, clip, firstPerson)
+-- First person (2026-12-28): Full body too. The first-person clips have no
+-- root motion and only show the hands; with "player movement ignores
+-- animation" on (FLOW's recommended setting) the engine moves the body
+-- anyway. With it off they stop the climb, and the first-person fallback
+-- (`firstPersonHybrid`, its own session latch) makes first person Hybrid
+-- without touching third person.
+function ClimbPresentation.clipProfile(profile, clip, firstPerson, firstPersonHybrid)
     if profile ~= "full_body" then return profile end
-    if not firstPerson and clip ~= nil and ClimbPresentation.ROOT_TRAVEL[clip] ~= nil then return "full_body" end
+    if firstPerson and firstPersonHybrid then return "hybrid" end
+    if clip ~= nil and ClimbPresentation.ROOT_TRAVEL[clip] ~= nil then return "full_body" end
     return "hybrid"
 end
 

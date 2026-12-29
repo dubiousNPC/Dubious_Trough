@@ -4,6 +4,33 @@ local Controller = {}
 -- Pure shared module, required at file scope: Controller.new is at Lua's
 -- 200-locals limit.
 local climbCore = require("scripts.RopeArrow.shared.climb_core")
+local ViewSplit = require("scripts.RopeArrow.shared.view_split")
+
+-- First-person free look (2026-12-28): while mounted in first person the climb
+-- owns the body's pitch and yaw and the view stays where the player looks
+-- (view_split: the mouse read back from the controls before the climb writes
+-- them, the view shown through the camera's extras after). Third person keeps
+-- the orbit camera (Static: the split stands aside). On letting go the body
+-- turns to the look, so the view does not jump. At file scope, the modules
+-- passed in: Controller.new is at Lua's 200-local limit.
+local FirstPersonView = {}
+function FirstPersonView.before(phase, camera, self)
+    if phase == "mounted" and camera.getMode() == camera.MODE.FirstPerson then
+        if not ViewSplit.active() then ViewSplit.begin(camera.getPitch(), 0) end
+        ViewSplit.read()
+    elseif ViewSplit.active() then
+        local look, yawOff = ViewSplit.finish()
+        if look ~= nil then
+            self.controls.yawChange = yawOff
+            self.controls.pitchChange = look - self.rotation:getPitch()
+        end
+    end
+end
+function FirstPersonView.after(self)
+    if ViewSplit.active() then
+        ViewSplit.show(self.rotation:getPitch() + (self.controls.pitchChange or 0))
+    end
+end
 
 -- Rope accessors return borrowed read-only values. Consume them synchronously;
 -- retain only controller-owned attachment/authority data, never the rope state.
@@ -404,6 +431,7 @@ function Controller.new(dependencies)
                 residual = shortestAngle(frame.facingError - yaw_change), moving = aligned }
         end
         local controls = { movement = frame.movement, sideMovement = frame.sideMovement }
+        ViewSplit.yawFollow(yaw_change)
         return errors:attempt("player.driveNativeTraversal", function()
             self.controls.yawChange = yaw_change
             self.controls.pitchChange = pitch_change
@@ -466,6 +494,7 @@ function Controller.new(dependencies)
                 movement, side = movement * math.abs(magnitude) / total, side * math.abs(magnitude) / total
             end
         end
+        ViewSplit.yawFollow(yaw_change)
         return errors:attempt("player.driveNativeOrbit", function()
             self.controls.yawChange = yaw_change
             self.controls.pitchChange = -pitch
@@ -5323,14 +5352,18 @@ function Controller.new(dependencies)
         end
     end
 
+    -- (first-person free look: FirstPersonView, at file scope)
     local function onFrame(dt)
         carryOutArrowChoice()
+        FirstPersonView.before(mountState.phase, camera, self)
         if not framePerformance.enabled then
             updateMountedFrame(dt)
+            FirstPersonView.after(self)
             return flowHold.reconcile()
         end
         framePerformance:beginFrame(dt)
         updateMountedFrame(dt)
+        FirstPersonView.after(self)
         flowHold.reconcile()
         framePerformance:endFrame({ mountPhase = mountState.phase })
     end

@@ -24,6 +24,11 @@ local LATCH_KEY = "fullBodyFallback"
 -- for the session: once it has let Full body move the body, a later stop is
 -- the world, which Hybrid would not undo, and the fallback is off.
 local MOVED_KEY = "fullBodyMoved"
+-- The same two for first person (2026-12-28), which plays Full body too and
+-- falls back on its own: its clips have no root motion, so it moves the body
+-- only with "player movement ignores animation" on.
+local FP_LATCH_KEY = "fullBodyFallbackFirstPerson"
+local FP_MOVED_KEY = "fullBodyMovedFirstPerson"
 -- No animation object for this long while attached suppresses the
 -- presentation (R4.3: "wait, bounded, then suppress"). Preference.
 local MODEL_WAIT = 1.0
@@ -148,6 +153,13 @@ function ClimbAnimation.new(dependencies)
     -- does: not a load, a script start, or Hybrid becoming effective.
     function presenter.clearLatch()
         latch():set(LATCH_KEY, nil)
+        latch():set(FP_LATCH_KEY, nil)
+        presenter.fpHybrid = nil
+    end
+
+    local function firstPersonHybrid()
+        if presenter.fpHybrid == nil then presenter.fpHybrid = latch():get(FP_LATCH_KEY) == true end
+        return presenter.fpHybrid
     end
 
     local function suppress(current, reason, detail)
@@ -233,7 +245,7 @@ function ClimbAnimation.new(dependencies)
     -- acquisition, never retried (revision 1, section 6; R5.2).
     -- The profile a clip plays and is judged by (ClimbPresentation.clipProfile).
     local function clipProfileOf(current, clip)
-        return ClimbPresentation.clipProfile(current.profile, clip, firstPerson())
+        return ClimbPresentation.clipProfile(current.profile, clip, firstPerson(), firstPersonHybrid())
     end
 
     local function play(current, clip, rate, phase)
@@ -444,6 +456,21 @@ function ClimbAnimation.new(dependencies)
     end
 
     local function fallBack(current, now)
+        if firstPerson() then
+            -- first person alone: its clips have no root motion (see FP_LATCH_KEY)
+            latch():set(FP_LATCH_KEY, true)
+            presenter.fpHybrid = true
+            bump("animationFallbacks")
+            local clip, rate, phase = current.clip, current.rate, current.phase
+            releaseClip(current)
+            current.fallback.restart()
+            print(string.format("Rope Arrow: first-person full-body climbing made no progress for %.2f s ('player"
+                .. " movement ignores animation' is off?), so first person climbs Hybrid this session.",
+                ClimbPresentation.FALLBACK_TIME))
+            if clip ~= nil then play(current, clip, rate, phase) end
+            current.fallbackAt = now
+            return
+        end
         latch():set(LATCH_KEY, current.selected)
         bump("animationFallbacks")
         local clip, rate, phase = current.clip, current.rate, current.phase
@@ -711,17 +738,23 @@ function ClimbAnimation.new(dependencies)
                 and reactions.at == now and reactions.previousAt == current.previousAt
                 and not noticePending(current.generation, current.previousFrame)
                 and types.Actor.canMove(self)
-            if presenter.fullBodyMoved == nil then presenter.fullBodyMoved = latch():get(MOVED_KEY) == true end
-            if eligible and progress > 0 and not presenter.fullBodyMoved then
-                current.movedProgress = (current.movedProgress or 0) + progress
-                if current.movedProgress >= ClimbPresentation.FALLBACK_PROOF then
-                    presenter.fullBodyMoved = true
-                    latch():set(MOVED_KEY, true)
-                    print("Rope Arrow: full-body climbing moves the body, so its fallback is off until OpenMW"
-                        .. " restarts.")
+            -- per view: third person's proof says nothing about first person's clips
+            local fp = firstPerson()
+            local movedKey = fp and FP_MOVED_KEY or MOVED_KEY
+            presenter.moved = presenter.moved or {}
+            if presenter.moved[movedKey] == nil then presenter.moved[movedKey] = latch():get(movedKey) == true end
+            if eligible and progress > 0 and not presenter.moved[movedKey] then
+                current.movedProgress = current.movedProgress or {}
+                current.movedProgress[movedKey] = (current.movedProgress[movedKey] or 0) + progress
+                if current.movedProgress[movedKey] >= ClimbPresentation.FALLBACK_PROOF then
+                    presenter.moved[movedKey] = true
+                    latch():set(movedKey, true)
+                    print("Rope Arrow: full-body climbing moves the body" .. (fp and " in first person" or "")
+                        .. ", so its fallback is off until OpenMW restarts.")
                 end
             end
-            if presenter.fullBodyMoved then
+            presenter.fullBodyMoved = presenter.moved[MOVED_KEY]
+            if presenter.moved[movedKey] then
                 current.fallback.restart()
             else
                 local fired = current.fallback.add(eligible and duration or nil,
